@@ -1,6 +1,9 @@
 const { v4: uuidv4 } = require('uuid');
 const db = require('../config/db');
 const { AppError } = require('../middlewares/errorHandler');
+const logger = require('../config/logger');
+const { sendWhatsAppMessage } = require('../services/whatsapp/whatsappClient');
+const { sendMessengerMessage } = require('../services/messenger/messengerClient');
 
 // The phone number staff can actually call: the number the person gave when they
 // consented, or — for WhatsApp, where the client id IS the number — that number.
@@ -89,7 +92,26 @@ async function staffReply(req, res) {
     [req.user.id, req.params.id]
   );
 
-  res.status(201).json({ ok: true });
+  // Saving the message is not delivering it: on WhatsApp / Messenger it must also be
+  // sent through the channel, or the person never sees it.
+  const convo = convoRows[0];
+  let delivered = true;
+  let deliveryError = null;
+  if (convo.channel === 'whatsapp' || convo.channel === 'messenger') {
+    try {
+      const { rows: clientRows } = await db.query('SELECT phone FROM clients WHERE id = $1', [convo.client_id]);
+      const to = clientRows[0] && clientRows[0].phone;
+      if (!to) throw new Error('This person has no WhatsApp/Messenger id on record.');
+      if (convo.channel === 'whatsapp') await sendWhatsAppMessage(to, content);
+      else await sendMessengerMessage(to, content);
+    } catch (err) {
+      delivered = false;
+      deliveryError = err.message;
+      logger.error(`Staff reply was saved but NOT delivered (${convo.channel}): ${err.message}`);
+    }
+  }
+
+  res.status(201).json({ ok: true, delivered, deliveryError });
 }
 
 async function updateStatus(req, res) {

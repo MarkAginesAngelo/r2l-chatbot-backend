@@ -5,6 +5,8 @@ const { v4: uuidv4 } = require('uuid');
 jest.mock('../src/config/db', () => require('./helpers/mockDb'));
 jest.mock('../src/config/socket', () => ({ initSocket: jest.fn(), getIO: jest.fn(() => null), notifyStaff: jest.fn() }));
 jest.mock('../src/services/ai/openaiClient', () => require('./helpers/openaiMock').createOpenAiMock());
+jest.mock('../src/services/whatsapp/whatsappClient', () => ({ sendWhatsAppMessage: jest.fn() }));
+jest.mock('../src/services/messenger/messengerClient', () => ({ sendMessengerMessage: jest.fn() }));
 jest.mock('../src/services/rag/retrievalService', () => ({ retrieveRelevantChunks: jest.fn() }));
 
 const openaiClient = require('../src/services/ai/openaiClient');
@@ -338,5 +340,44 @@ describe('what staff see in the dashboard API', () => {
     await send('no');
     const list = await request(app).get('/api/conversations').set(auth());
     expect(list.body.conversations[0]).toMatchObject({ handoff_status: 'requested', consent_status: 'declined', client_name: null, client_phone: null });
+  });
+});
+
+describe('staff replies reach the person', () => {
+  const jwt = require('jsonwebtoken');
+  const env = require('../src/config/env');
+  const { sendWhatsAppMessage } = require('../src/services/whatsapp/whatsappClient');
+  const { sendMessengerMessage } = require('../src/services/messenger/messengerClient');
+  const auth = async () => {
+    const { rows } = await mockDb.query(`SELECT id FROM roles WHERE name = 'admin'`);
+    const id = uuidv4();
+    await mockDb.query(`INSERT INTO admin_users (id, name, email, password_hash, role_id) VALUES ($1, 'A', 'a@x.org', 'x', $2)`, [id, rows[0].id]);
+    return { Authorization: `Bearer ${jwt.sign({ id, role: 'admin', email: 'a@x.org', name: 'A' }, env.jwt.secret)}` };
+  };
+
+  it('sends a dashboard reply to the WhatsApp number', async () => {
+    await wa('94770001111')('hello');
+    const c = await convo();
+    const res = await request(app).post(`/api/conversations/${c.id}/reply`).set(await auth()).send({ content: 'We can help' });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ ok: true, delivered: true });
+    expect(sendWhatsAppMessage).toHaveBeenCalledWith('94770001111', 'We can help');
+  });
+
+  it('sends a dashboard reply to the Messenger user', async () => {
+    await msgr('psid-77')('hello');
+    const c = await convo();
+    await request(app).post(`/api/conversations/${c.id}/reply`).set(await auth()).send({ content: 'Hi there' });
+    expect(sendMessengerMessage).toHaveBeenCalledWith('psid-77', 'Hi there');
+  });
+
+  it('keeps the message but reports it when delivery fails', async () => {
+    sendWhatsAppMessage.mockRejectedValueOnce(new Error('WhatsApp send failed: 401 token expired'));
+    await wa('94770002222')('hello');
+    const c = await convo();
+    const res = await request(app).post(`/api/conversations/${c.id}/reply`).set(await auth()).send({ content: 'ping' });
+    expect(res.status).toBe(201);
+    expect(res.body.delivered).toBe(false);
+    expect(res.body.deliveryError).toMatch(/token expired/);
   });
 });
