@@ -50,7 +50,7 @@ async function getConversation(req, res) {
   if (!convoRows[0]) throw new AppError('Conversation not found', 404);
 
   const { rows: messages } = await db.query(
-    'SELECT id, sender_type, sender_id, content, language, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at ASC',
+    'SELECT id, sender_type, sender_id, content, language, answer_meta, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at ASC',
     [req.params.id]
   );
 

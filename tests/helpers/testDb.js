@@ -70,6 +70,9 @@ function createTestDb() {
   const adaptiveFlow = fs.readFileSync(path.join(migrationsDir, '005_adaptive_flow.sql'), 'utf-8');
   db.public.none(adaptiveFlow);
 
+  const answerSources = fs.readFileSync(path.join(migrationsDir, '006_answer_sources.sql'), 'utf-8');
+  db.public.none(answerSources);
+
   const { Pool } = db.adapters.createPg();
   return new Pool();
 }

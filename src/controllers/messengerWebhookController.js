@@ -6,6 +6,7 @@ const {
   sendMessengerQuickReplies,
   sendMessengerButtonTemplate,
 } = require('../services/messenger/messengerClient');
+const { isChannelEnabled } = require('./settingsController');
 const logger = require('../config/logger');
 
 function verifyWebhook(req, res) {
@@ -192,6 +193,11 @@ async function receiveWebhook(req, res) {
 
       if (!psid || !text) {
         logger.warn('[messenger webhook] skipped event: missing psid or extracted text', { event });
+        continue;
+      }
+
+      if (!(await isChannelEnabled('messenger'))) {
+        logger.info(`[messenger webhook] channel switched off in Settings — ignoring message from ${psid}`);
         continue;
       }
 

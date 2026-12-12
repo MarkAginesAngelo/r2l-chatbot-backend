@@ -85,7 +85,7 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
 
   if (mode === 'kb_only') {
     if (!grounded) {
-      return { reply: (kbOnlyHandoff || KB_ONLY_HANDOFF)[language] || KB_ONLY_HANDOFF.en, needsHuman: true, emergency: false, wrapUp: false };
+      return { reply: (kbOnlyHandoff || KB_ONLY_HANDOFF)[language] || KB_ONLY_HANDOFF.en, needsHuman: true, emergency: false, wrapUp: false, basis: 'no_answer_found', mode, usedChunks: [] };
     }
     const reply = await generateAnswer({
       systemPrompt: KB_ONLY_PROMPT,
@@ -94,13 +94,14 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
       language,
       history,
     });
-    return { reply, needsHuman: false, emergency: false, wrapUp: false };
+    return { reply, needsHuman: false, emergency: false, wrapUp: false, basis: 'knowledge_base', mode, usedChunks: chunks };
   }
 
+  const usedChunks = chunks.filter((c) => c.score >= Math.min(threshold, HYBRID_MIN_SCORE));
   const raw = await generateOpenAnswer({
     systemPrompt: HYBRID_PROMPT,
     userMessage: text,
-    contextChunks: chunks.filter((c) => c.score >= Math.min(threshold, HYBRID_MIN_SCORE)),
+    contextChunks: usedChunks,
     language,
     history,
   });
@@ -115,6 +116,11 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
     needsHuman,
     emergency,
     wrapUp,
+    // knowledge_base: passages from R2L's documents were given to the AI.
+    // general_ai: nothing in the knowledge base matched well enough, so the AI used its general knowledge.
+    basis: usedChunks.length ? 'knowledge_base' : 'general_ai',
+    mode,
+    usedChunks,
   };
 }
 

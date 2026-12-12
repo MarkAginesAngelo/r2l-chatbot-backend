@@ -16,12 +16,27 @@ const DEFAULTS = {
   // 'kb_only' — answer only from the knowledge base; hand off when it lacks it.
   // Change live with PUT /api/settings/ai_mode  { "value": "kb_only" }.
   ai_mode: 'hybrid',
+  // Turn a messaging channel off without redeploying. When off, incoming
+  // messages on that channel get no reply (they are only logged).
+  channel_messenger_enabled: true,
+  channel_whatsapp_enabled: true,
 };
 
 async function getSetting(key) {
   const { rows } = await db.query('SELECT value FROM settings WHERE key = $1', [key]);
   if (rows[0]) return rows[0].value;
   return DEFAULTS[key];
+}
+
+async function isChannelEnabled(channel) {
+  const key = `channel_${channel}_enabled`;
+  if (!(key in DEFAULTS)) return true; // website and unknown channels are always on
+  try {
+    const v = await getSetting(key);
+    return !(v === false || v === 'false');
+  } catch (err) {
+    return true; // never silence a channel because the settings lookup failed
+  }
 }
 
 async function listSettings(req, res) {
@@ -46,4 +61,4 @@ async function updateSetting(req, res) {
   res.json({ key, value });
 }
 
-module.exports = { getSetting, listSettings, updateSetting, DEFAULTS };
+module.exports = { isChannelEnabled, getSetting, listSettings, updateSetting, DEFAULTS };

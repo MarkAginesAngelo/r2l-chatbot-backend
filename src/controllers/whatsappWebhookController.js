@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const env = require('../config/env');
 const { handleIncomingMessage } = require('../services/channels/messageHandler');
 const { sendWhatsAppMessage, sendWhatsAppButtons, sendWhatsAppList } = require('../services/whatsapp/whatsappClient');
+const { isChannelEnabled } = require('./settingsController');
 const logger = require('../config/logger');
 
 const BODY_LIMIT = 1024; // WhatsApp interactive message body cap
@@ -100,6 +101,11 @@ async function processMessage(message, change) {
   const text = extractIncomingText(message);
   if (!text) return; // statuses, media, reactions etc. are ignored for now
   if (alreadyHandled(message.id)) return;
+
+  if (!(await isChannelEnabled('whatsapp'))) {
+    logger.info('[whatsapp webhook] channel switched off in Settings — ignoring message');
+    return;
+  }
 
   const from = message.from;
   const displayName = change?.contacts?.find((c) => c.wa_id === from)?.profile?.name || change?.contacts?.[0]?.profile?.name;

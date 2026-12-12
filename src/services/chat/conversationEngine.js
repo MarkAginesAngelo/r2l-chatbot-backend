@@ -55,11 +55,11 @@ async function setConversation(conversation, patch) {
   for (const k of keys) conversation[k] = patch[k];
 }
 
-async function storeMessage(conversationId, senderType, content, language, chunkIds = []) {
+async function storeMessage(conversationId, senderType, content, language, chunkIds = [], answerMeta = null) {
   await db.query(
-    `INSERT INTO messages (id, conversation_id, sender_type, content, language, retrieved_chunk_ids)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [uuidv4(), conversationId, senderType, content, language, chunkIds]
+    `INSERT INTO messages (id, conversation_id, sender_type, content, language, retrieved_chunk_ids, answer_meta)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [uuidv4(), conversationId, senderType, content, language, chunkIds, answerMeta ? JSON.stringify(answerMeta) : null]
   );
 }
 
@@ -374,7 +374,25 @@ async function conversationTurn(conversation, text, channel, language) {
 
   await setConversation(conversation, { stage });
   const reply = parts.join('\n\n');
-  await storeMessage(conversation.id, 'ai', reply, language, chunks.map((c) => c.chunkId).filter(Boolean));
+  const used = answer.usedChunks || [];
+  await storeMessage(conversation.id, 'ai', reply, language, used.map((c) => c.chunkId).filter(Boolean), {
+    basis: answer.basis || 'general_ai',
+    mode: answer.mode,
+    bestScore: Number(bestScore.toFixed(3)),
+    threshold,
+    category: conversation.category || null,
+    scenario: conversation.scenario || null,
+    emergency: !!answer.emergency,
+    handoff: !!answer.needsHuman,
+    sources: used.map((c) => ({
+      documentId: c.documentId || null,
+      chunkId: c.chunkId || null,
+      title: c.title || null,
+      score: Number((c.score ?? 0).toFixed(3)),
+      curated: !c.documentId,
+      excerpt: String(c.content || '').slice(0, 400),
+    })),
+  });
   return { ...result(conversation, { reply, stage, language, needsHuman, options }), stored: true };
 }
 
@@ -405,7 +423,7 @@ async function processUserMessage({ conversation, text, channel }) {
     if (conversation.stage === 'greeting') await setConversation(conversation, { stage: 'in_chat' });
     out = await conversationTurn(conversation, text, channel, language);
   } else {
-    await storeMessage(conversation.id, 'ai', out.reply, language);
+    await storeMessage(conversation.id, 'ai', out.reply, language, [], { basis: 'system_message', sources: [] });
   }
 
   delete out.stored;
