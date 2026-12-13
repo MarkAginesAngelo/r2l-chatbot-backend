@@ -62,7 +62,7 @@ describe('no menus', () => {
     expect(r.reply).toMatch(/ආයුබෝවන්/);
     expect(r.reply).toMatch(/வணக்கம்/);
     expect(r.options).toBeUndefined();
-    expect(r.stage).toBe('in_chat');
+    expect(r.stage).toBe('awaiting_problem');
     expect(openaiClient.generateOpenAnswer).not.toHaveBeenCalled();
   });
 
@@ -71,15 +71,6 @@ describe('no menus', () => {
     expect(r.reply).toBe('Here is what you can do.');
     expect(r.options).toBeUndefined();
     expect((await convo()).stage).toBe('in_chat');
-  });
-
-  it('works out the case from the conversation', async () => {
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'cyber-ncii-sextortion', confidence: 0.9 });
-    await msgr()('someone is blackmailing me with my photos');
-    expect(await convo()).toMatchObject({ category: 'cyber', scenario: 'cyber-ncii-sextortion' });
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'financial-microfinance', confidence: 0.9 });
-    await msgr()('also I owe money to a microfinance company');
-    expect(await convo()).toMatchObject({ category: 'financial', scenario: 'financial-microfinance' });
   });
 
   it('follows the language of each message', async () => {
@@ -93,7 +84,7 @@ describe('no menus', () => {
   it('works on the website endpoint too', async () => {
     const first = await request(app).post('/api/chat').send({ message: 'hi' });
     expect(first.body.options).toBeUndefined();
-    expect(first.body.stage).toBe('in_chat');
+    expect(first.body.stage).toBe('awaiting_problem');
     const second = await request(app).post('/api/chat').send({ message: 'I was arrested', conversationId: first.body.conversationId });
     expect(second.body.reply).toBe('Here is what you can do.');
   });
@@ -164,18 +155,21 @@ describe('asking about an R2L representative at the end', () => {
     expect(r.options).toBeUndefined();
   });
 
-  it('asks after several messages even if the AI never wraps up', async () => {
+  it('checks in with "anything else?" only every few messages, not after every answer', async () => {
     const send = msgr('psid-long');
-    let r;
-    for (let i = 0; i < 6; i += 1) r = await send(`message number ${i} about my case`);
-    expect(r.reply).toMatch(/speak with an R2L representative\?/);
+    const replies = [];
+    for (let i = 0; i < 4; i += 1) replies.push(await send(`message number ${i} about my case`));
+    replies.slice(0, 3).forEach((r) => expect(r.reply).not.toMatch(/anything else/i));
+    expect(replies[3].reply).toMatch(/Is there anything else I can help you with\?/);
+    expect(replies[3].options.map((o) => o.id)).toEqual(['yes', 'no']);
+    expect(replies[3].stage).toBe('awaiting_more');
   });
 
   it('does not tack the question onto a reply that is itself a question', async () => {
     const send = msgr('psid-q');
     let r;
     openaiClient.generateOpenAnswer.mockResolvedValue('When did this happen?');
-    for (let i = 0; i < 7; i += 1) r = await send(`message ${i} about my case`);
+    for (let i = 0; i < 9; i += 1) r = await send(`message ${i} about my case`);
     expect(r.reply).toBe('When did this happen?');
     expect(r.options).toBeUndefined();
   });
@@ -379,5 +373,52 @@ describe('staff replies reach the person', () => {
     expect(res.status).toBe(201);
     expect(res.body.delivered).toBe(false);
     expect(res.body.deliveryError).toMatch(/token expired/);
+  });
+});
+
+describe('answer sources and channel switches', () => {
+  it('records which knowledge-base passages each AI answer used', async () => {
+    const send = wa('94775550001');
+    await send('hi');
+    await send('How do I report a stolen phone?');
+    const { rows } = await mockDb.query(`SELECT answer_meta FROM messages WHERE sender_type = 'ai' ORDER BY created_at DESC LIMIT 1`);
+    const meta = typeof rows[0].answer_meta === 'string' ? JSON.parse(rows[0].answer_meta) : rows[0].answer_meta;
+    expect(meta.basis).toBe('knowledge_base');
+    expect(meta.sources).toHaveLength(1);
+    expect(meta.sources[0]).toMatchObject({ title: 't', score: 0.95, excerpt: 'KB TEXT' });
+  });
+
+  it('labels an answer as general AI when nothing in the knowledge base matched', async () => {
+    retrieveRelevantChunks.mockResolvedValue([]);
+    await wa('94775550002')('How long does a labour case take?');
+    const { rows } = await mockDb.query(`SELECT answer_meta FROM messages WHERE sender_type = 'ai' ORDER BY created_at DESC LIMIT 1`);
+    const meta = typeof rows[0].answer_meta === 'string' ? JSON.parse(rows[0].answer_meta) : rows[0].answer_meta;
+    expect(meta.basis).toBe('general_ai');
+    expect(meta.sources).toEqual([]);
+  });
+
+  it('labels fixed system messages (not AI-written)', async () => {
+    await wa('94775550003')('hi');
+    const { rows } = await mockDb.query(`SELECT answer_meta FROM messages WHERE sender_type = 'ai' LIMIT 1`);
+    const meta = typeof rows[0].answer_meta === 'string' ? JSON.parse(rows[0].answer_meta) : rows[0].answer_meta;
+    expect(meta.basis).toBe('system_message');
+  });
+
+  it('ignores Messenger messages while the channel is switched off in Settings', async () => {
+    const { isChannelEnabled } = require('../src/controllers/settingsController');
+    await mockDb.query(`UPDATE settings SET value = 'false' WHERE key = 'channel_messenger_enabled'`);
+    expect(await isChannelEnabled('messenger')).toBe(false);
+    expect(await isChannelEnabled('whatsapp')).toBe(true);
+    expect(await isChannelEnabled('website')).toBe(true);
+
+    await request(app)
+      .post('/webhooks/messenger')
+      .send({ entry: [{ messaging: [{ sender: { id: 'psid-off' }, message: { text: 'hello' } }] }] });
+    await new Promise((r) => setTimeout(r, 150));
+    const { rows } = await mockDb.query('SELECT id FROM conversations');
+    expect(rows).toHaveLength(0);
+
+    await mockDb.query(`UPDATE settings SET value = 'true' WHERE key = 'channel_messenger_enabled'`);
+    expect(await isChannelEnabled('messenger')).toBe(true);
   });
 });

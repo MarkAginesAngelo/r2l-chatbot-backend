@@ -222,7 +222,46 @@ async function classifyCase({ message, history = [], catalog, currentScenario })
   }
 }
 
+/**
+ * Decides which knowledge-base section a person's problem belongs to.
+ * sections: [{ id, en, describes }]. Returns { section, confidence } or null.
+ */
+async function classifySection({ message, history = [], sections }) {
+  try {
+    const list = sections.map((s) => `${s.id} | ${s.en} | ${s.describes}`).join('\n');
+    const recent = history
+      .slice(-6)
+      .map((h) => `${h.role === 'user' ? 'Person' : 'Assistant'}: ${String(h.content).slice(0, 300)}`)
+      .join('\n');
+    const completion = await client.chat.completions.create({
+      model: env.openai.chatModel,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You route messages sent to a Sri Lankan human-rights NGO helpline to the right knowledge-base section. ' +
+            'The person may write Sinhala, Tamil or English, including Sinhala/Tamil typed in English letters. ' +
+            'Pick the ONE section that best matches the problem the person is describing (use earlier turns for context; ' +
+            'follow the person if they change topic). If someone is in immediate physical danger or threatened with violence right now, choose the emergency section. ' +
+            'If the message is only a greeting/thanks or is not about any of these sections, return null. ' +
+            'Reply with JSON only: {"section": <id number or null>, "confidence": <0 to 1>}.\n\n' +
+            `Sections (id | name | covers):\n${list}`,
+        },
+        { role: 'user', content: `Recent chat:\n${recent || '(none)'}\n\nLatest message: ${message}` },
+      ],
+    });
+    const parsed = JSON.parse(completion.choices[0].message.content);
+    const id = Number(parsed.section);
+    return { section: Number.isInteger(id) ? id : null, confidence: Number(parsed.confidence) || 0 };
+  } catch (err) {
+    return null;
+  }
+}
+
 module.exports = {
+  classifySection,
   classifyCase,
   embedText,
   embedBatch,

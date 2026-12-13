@@ -41,12 +41,6 @@ const row = async (psid) =>
   (await mockDb.query('SELECT category, scenario FROM conversations WHERE client_id = (SELECT id FROM clients WHERE phone = $1)', [psid])).rows[0];
 
 describe('scenario-scoped retrieval (no cross-scenario contact leakage)', () => {
-  it('remembers the scenario the AI recognised on the conversation row', async () => {
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'cyber-ncii-sextortion', confidence: 0.9 });
-    await send('scn-1')('someone is blackmailing me with my private photos');
-    expect(await row('scn-1')).toEqual({ category: 'cyber', scenario: 'cyber-ncii-sextortion' });
-  });
-
   it('scopes a follow-up question to the recognised scenario before widening', async () => {
     openaiClient.classifyCase.mockResolvedValue({ scenario: 'cyber-ncii-sextortion', confidence: 0.9 });
     await send('scn-2')('someone is blackmailing me with my private photos');
@@ -57,14 +51,6 @@ describe('scenario-scoped retrieval (no cross-scenario contact leakage)', () => 
 
     const [, options] = retrieveRelevantChunks.mock.calls[0];
     expect(options).toHaveProperty('filter');
-  });
-
-  it('keeps the scenario when the next message is a vague follow-up', async () => {
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'cyber-ncii-sextortion', confidence: 0.9 });
-    await send('scn-3')('someone is blackmailing me with my private photos');
-    openaiClient.classifyCase.mockResolvedValue(null);
-    await send('scn-3')('ok and then?');
-    expect((await row('scn-3')).scenario).toBe('cyber-ncii-sextortion');
   });
 
   it('getQdrantFilterForScenario is scoped narrower than getQdrantFilterForCategory (different keyword sets)', async () => {

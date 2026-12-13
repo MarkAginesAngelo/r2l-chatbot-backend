@@ -57,37 +57,4 @@ describe('detectCase', () => {
 describe('conversation re-categorising as the chat goes on', () => {
   const say = (psid, text) => handleIncomingMessage({ channel: 'messenger', externalId: psid, text });
 
-  it('switches category and scenario when the person raises a different problem, and answers from the new scenario', async () => {
-    const psid = 'cd-1';
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'police-torture', confidence: 0.9 });
-    await say(psid, 'the police beat me in the cell');
-    expect(await row(psid)).toEqual({ category: 'police', scenario: 'police-torture' });
-
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'cyber-ncii-sextortion', confidence: 0.92 });
-    retrieveRelevantChunks.mockClear();
-    const out = await say(psid, 'also someone is threatening to leak my private photos');
-
-    expect(await row(psid)).toEqual({ category: 'cyber', scenario: 'cyber-ncii-sextortion' });
-    expect(out.reply).toBe('MOCKED OPEN ANSWER');
-    expect(retrieveRelevantChunks).toHaveBeenCalled();
-  });
-
-  it('keeps the current scenario when the classifier has no opinion', async () => {
-    const psid = 'cd-2';
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'police-torture', confidence: 0.9 });
-    await say(psid, 'the police beat me in the cell');
-    openaiClient.classifyCase.mockResolvedValue(null);
-    await say(psid, 'what number do I call');
-    expect(await row(psid)).toEqual({ category: 'police', scenario: 'police-torture' });
-  });
-
-  it('uses the approved Sinhala text as context for a Sinhala free-text question', async () => {
-    const psid = 'cd-3';
-    openaiClient.detectLanguage.mockResolvedValue('si');
-    openaiClient.classifyCase.mockResolvedValue({ scenario: 'financial-microfinance', confidence: 0.9 });
-    await say(psid, 'මයික්‍රොෆිනෑන්ස් ණය ගැන');
-    const ctx = openaiClient.generateOpenAnswer.mock.calls.at(-1)[0].contextChunks;
-    expect(ctx[0].score).toBe(1);
-    expect(/[඀-෿]/.test(ctx[0].content)).toBe(true);
-  });
 });

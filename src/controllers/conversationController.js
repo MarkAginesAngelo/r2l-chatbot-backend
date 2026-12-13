@@ -34,7 +34,7 @@ async function listConversations(req, res) {
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const { rows } = await db.query(
-    `SELECT c.id, c.client_id, c.channel, c.language, c.status, c.category, c.scenario, c.handoff_status, c.consent_status,
+    `SELECT c.id, c.client_id, c.channel, c.language, c.status, c.category, c.scenario, c.section, c.handoff_status, c.consent_status,
             c.assigned_staff_id, c.created_at, c.updated_at,
             cl.name AS client_name, ${CONTACT_NUMBER_SQL} AS client_phone
      FROM conversations c

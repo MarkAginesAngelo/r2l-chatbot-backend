@@ -4,12 +4,11 @@ const { retrieveRelevantChunks } = require('../rag/retrievalService');
 const { detectLanguage, translateToEnglish } = require('../ai/openaiClient');
 const { getSetting } = require('../../controllers/settingsController');
 const { notifyStaff } = require('../../config/socket');
-const { CATEGORIES } = require('../triage/categories');
-const { getQdrantFilterForCategory, getQdrantFilterForScenario } = require('../triage/categoryFilter');
-const { findScenarioByKey } = require('../triage/scenarios');
+const { classifySection } = require('../ai/openaiClient');
+const { TOPIC_SECTIONS, getSection, isValidSection } = require('../rag/sections');
+const { sectionFilter, searchQueries } = require('../rag/sectionSearch');
 const { buildReplyParts } = require('../triage/replyFormatter');
 const { buildEmergencyMessage } = require('../triage/messages');
-const { detectCase, curatedContextChunk } = require('../triage/caseClassifier');
 const { composeAnswer } = require('../ai/answerPolicy');
 const { widenToAllDocuments } = require('../rag/generalFallback');
 const { GREETING, t, yesNoOptions, parseYesNo, isSkip, isGreetingOnly } = require('./flowMessages');
@@ -28,9 +27,16 @@ const { GREETING, t, yesNoOptions, parseYesNo, isSkip, isGreetingOnly } = requir
  *
  * `stage` values: greeting | in_chat | awaiting_handoff | awaiting_consent |
  *                 collect_name | collect_phone | collect_age | collect_location
+ *
+ * New conversations go: greeting -> awaiting_problem (person describes what happened)
+ * -> awaiting_details (bot asks once for more detail) -> in_chat. Every few
+ * messages the bot asks "anything else?" (awaiting_more); a "no" leads to the
+ * representative question.
  */
 
-const ASK_AFTER_USER_TURNS = 6; // ask about a representative even if the AI never wraps up
+// Instead of ending every answer with "anything else?", check in only every few messages.
+const MORE_HELP_AFTER_TURNS = 4;
+const SECTION_MIN_CONFIDENCE = 0.6;
 
 const CONTACT_STEPS = {
   collect_name: { field: 'name', ask: 'askName' },
@@ -42,7 +48,7 @@ const CONTACT_STEPS = {
 // ---------------------------------------------------------------------------
 // small data helpers
 // ---------------------------------------------------------------------------
-const CONVERSATION_FIELDS = ['stage', 'language', 'category', 'scenario', 'status', 'handoff_status', 'consent_status', 'client_id'];
+const CONVERSATION_FIELDS = ['stage', 'language', 'category', 'scenario', 'section', 'turns_since_check', 'status', 'handoff_status', 'consent_status', 'client_id'];
 
 async function setConversation(conversation, patch) {
   const keys = Object.keys(patch).filter((k) => CONVERSATION_FIELDS.includes(k));
@@ -69,13 +75,6 @@ async function getRecentMessages(conversationId, limit = 12) {
     [conversationId, limit]
   );
   return rows.reverse().map((r) => ({ role: r.sender_type === 'user' ? 'user' : 'assistant', content: r.content }));
-}
-
-async function countUserMessages(conversationId) {
-  const { rows } = await db.query(`SELECT COUNT(*) AS n FROM messages WHERE conversation_id = $1 AND sender_type = 'user'`, [
-    conversationId,
-  ]);
-  return Number(rows[0]?.n) || 0;
 }
 
 async function logMessageSent(conversation, channel, language) {
@@ -217,6 +216,23 @@ async function handleFlowStage(conversation, text, channel, language) {
     return result(conversation, { reply: parts.join('\n\n'), stage: 'in_chat', language, needsHuman: true });
   }
 
+  if (stage === 'awaiting_more') {
+    const answer = parseYesNo(text);
+    if (!answer) return null;
+    if (answer === 'yes') {
+      await setConversation(conversation, { stage: 'in_chat', turns_since_check: 0 });
+      return result(conversation, { reply: t('moreHelpYes', language), stage: 'in_chat', language });
+    }
+    // Nothing more to ask: move on to offering an R2L representative.
+    await setConversation(conversation, { stage: 'awaiting_handoff', handoff_status: 'asked' });
+    return result(conversation, {
+      reply: t('handoffQuestion', language),
+      stage: 'awaiting_handoff',
+      language,
+      options: yesNoOptions(language),
+    });
+  }
+
   if (stage === 'awaiting_consent') {
     const answer = parseYesNo(text);
     if (!answer) return null;
@@ -267,44 +283,31 @@ async function retrieveContext(conversation, text, language, priorTurns) {
   const threshold = await getSetting('low_confidence_threshold');
   const retrievalQuery = await translateToEnglish(text, language);
 
-  const conversationalContext = priorTurns
+  // What the person has said so far (their own words only — the bot's earlier
+  // replies would pull the search toward whatever it already talked about).
+  const personContext = priorTurns
+    .filter((h) => h.role === 'user')
     .slice(-3)
     .map((h) => h.content)
     .join(' ');
-  const contextualRetrievalQuery = conversationalContext ? `${conversationalContext} ${retrievalQuery}` : retrievalQuery;
+  const contextualQuery = personContext ? `${personContext} ${retrievalQuery}` : retrievalQuery;
 
-  // Re-identify the case from this message and the chat so far.
-  const detected = await detectCase({
-    message: text,
-    history: priorTurns,
-    currentCategory: conversation.category,
-    currentScenario: conversation.scenario,
-  });
-  if (detected?.changed) {
-    await setConversation(conversation, { category: detected.category, scenario: detected.scenario });
+  // Work out which of the 8 knowledge-base sections this problem belongs to.
+  const found = await classifySection({ message: text, history: priorTurns, sections: TOPIC_SECTIONS });
+  if (found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) && found.section !== conversation.section) {
+    const sec = getSection(found.section);
+    await setConversation(conversation, { section: sec.id, category: sec.legacyCategory, scenario: null });
   }
 
-  const category = CATEGORIES.find((c) => c.key === conversation.category);
-  const activeScenario = findScenarioByKey(conversation.category, conversation.scenario);
-  const scenarioFilter = activeScenario ? await getQdrantFilterForScenario(activeScenario, language) : undefined;
-  const categoryFilter = category ? await getQdrantFilterForCategory(category, language) : undefined;
-  const filter = scenarioFilter || categoryFilter;
+  const filter = await sectionFilter(conversation.section);
+  const queries = language === 'en' ? [contextualQuery] : [contextualQuery, text];
 
-  let chunks = await retrieveRelevantChunks(contextualRetrievalQuery, { limit: topK, filter });
+  let chunks = await searchQueries(queries, { limit: topK, filter });
   let bestScore = chunks[0]?.score ?? 0;
 
-  if (scenarioFilter && categoryFilter && (chunks.length === 0 || bestScore < threshold)) {
-    const wider = await retrieveRelevantChunks(contextualRetrievalQuery, { limit: topK, filter: categoryFilter });
-    const widerBest = wider[0]?.score ?? 0;
-    if (widerBest > bestScore) {
-      chunks = wider;
-      bestScore = widerBest;
-    }
-  }
-
-  // General reference documents (Constitution, UDHR, ...) aren't tied to a scenario.
+  // Nothing good in that section — look across the whole knowledge base.
   ({ chunks, bestScore } = await widenToAllDocuments({
-    query: contextualRetrievalQuery,
+    query: contextualQuery,
     originalText: text,
     language,
     topK,
@@ -312,13 +315,6 @@ async function retrieveContext(conversation, text, language, priorTurns) {
     bestScore,
     threshold,
   }));
-
-  // Sinhala/Tamil: the approved curated wording for the active scenario.
-  const curated = conversation.scenario ? curatedContextChunk(conversation.scenario, language) : null;
-  if (curated) {
-    chunks = [curated, ...chunks];
-    bestScore = Math.max(bestScore, curated.score);
-  }
 
   return { chunks, bestScore, threshold };
 }
@@ -336,6 +332,7 @@ async function conversationTurn(conversation, text, channel, language) {
     threshold,
     history: priorTurns,
     kbOnlyHandoff: undefined,
+    caseHint: conversation.section ? getSection(conversation.section)?.en : null,
   });
 
   const parts = [answer.reply];
@@ -344,7 +341,7 @@ async function conversationTurn(conversation, text, channel, language) {
   let needsHuman = false;
 
   if (answer.emergency) {
-    await setConversation(conversation, { category: 'danger', scenario: null });
+    await setConversation(conversation, { category: 'danger', scenario: null, section: 6 });
     await requestHumanHandoff(conversation, channel, language, text, 'emergency');
     parts.push(await buildEmergencyMessage(language));
     needsHuman = true;
@@ -362,13 +359,21 @@ async function conversationTurn(conversation, text, channel, language) {
       await setConversation(conversation, { consent_status: 'asked' });
     }
   } else if (conversation.handoff_status === 'not_asked') {
-    const userTurns = await countUserMessages(conversation.id);
+    const turns = (conversation.turns_since_check || 0) + 1;
     const endsWithQuestion = /[?？]\s*$/.test(answer.reply);
-    if (answer.wrapUp || (userTurns >= ASK_AFTER_USER_TURNS && !endsWithQuestion)) {
+    if (answer.wrapUp) {
+      // The person is finished: offer an R2L representative.
       parts.push(t('handoffQuestion', language));
       stage = 'awaiting_handoff';
       options = yesNoOptions(language);
-      await setConversation(conversation, { handoff_status: 'asked' });
+      await setConversation(conversation, { handoff_status: 'asked', turns_since_check: 0 });
+    } else if (turns >= MORE_HELP_AFTER_TURNS && !endsWithQuestion) {
+      parts.push(t('moreHelpQuestion', language));
+      stage = 'awaiting_more';
+      options = yesNoOptions(language);
+      await setConversation(conversation, { turns_since_check: 0 });
+    } else {
+      await setConversation(conversation, { turns_since_check: turns });
     }
   }
 
@@ -397,6 +402,33 @@ async function conversationTurn(conversation, text, channel, language) {
 }
 
 // ---------------------------------------------------------------------------
+// intake: the person's first description of their problem
+// ---------------------------------------------------------------------------
+/**
+ * Right after the greeting, once, ask the person to explain what happened in
+ * more detail — a fuller description lets us identify the case and answer
+ * accurately. Someone in immediate danger skips this and gets help at once
+ * (returns null so the normal answer path handles the emergency).
+ */
+async function handleIntake(conversation, text, channel, language, firstContact) {
+  const found = await classifySection({ message: text, history: [], sections: TOPIC_SECTIONS });
+  const sectionId = found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) ? found.section : null;
+
+  if (sectionId === 6) return null; // emergency — answer straight away
+
+  if (sectionId) {
+    const sec = getSection(sectionId);
+    await setConversation(conversation, { section: sec.id, category: sec.legacyCategory });
+  }
+  await setConversation(conversation, { stage: 'awaiting_details' });
+
+  const ask = t('askDetails', language);
+  const out = result(conversation, { reply: firstContact ? `${GREETING}\n\n${ask}` : ask, stage: 'awaiting_details', language });
+  out.replyParts = firstContact ? [GREETING, ask] : [ask];
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // entry point
 // ---------------------------------------------------------------------------
 /**
@@ -409,18 +441,23 @@ async function processUserMessage({ conversation, text, channel }) {
   if (language !== conversation.language) await setConversation(conversation, { language });
 
   let out = null;
+  const stage = conversation.stage;
 
-  if (conversation.stage === 'greeting' && isGreetingOnly(text)) {
-    await setConversation(conversation, { stage: 'in_chat' });
-    out = result(conversation, { reply: GREETING, stage: 'in_chat', language });
+  if ((stage === 'greeting' || stage === 'awaiting_problem') && isGreetingOnly(text)) {
+    await setConversation(conversation, { stage: 'awaiting_problem' });
+    out = result(conversation, { reply: GREETING, stage: 'awaiting_problem', language });
     out.replyParts = [GREETING];
-  } else if (['awaiting_handoff', 'awaiting_consent', ...Object.keys(CONTACT_STEPS)].includes(conversation.stage)) {
+  } else if ((stage === 'greeting' || stage === 'awaiting_problem') && (await getSetting('ask_details_first')) !== false) {
+    out = await handleIntake(conversation, text, channel, language, stage === 'greeting');
+    if (!out) await setConversation(conversation, { stage: 'in_chat' });
+  } else if (['awaiting_handoff', 'awaiting_consent', 'awaiting_more', ...Object.keys(CONTACT_STEPS)].includes(stage)) {
     out = await handleFlowStage(conversation, text, channel, language);
     if (!out) await setConversation(conversation, { stage: 'in_chat' }); // ordinary message after all
+  } else if (stage === 'awaiting_details' || stage === 'greeting' || stage === 'awaiting_problem') {
+    await setConversation(conversation, { stage: 'in_chat' }); // their details (or the extra question is off): answer now
   }
 
   if (!out) {
-    if (conversation.stage === 'greeting') await setConversation(conversation, { stage: 'in_chat' });
     out = await conversationTurn(conversation, text, channel, language);
   } else {
     await storeMessage(conversation.id, 'ai', out.reply, language, [], { basis: 'system_message', sources: [] });

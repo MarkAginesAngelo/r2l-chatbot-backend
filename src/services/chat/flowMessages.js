@@ -82,6 +82,23 @@ const M = {
     si: 'ස්තූතියි. ඔබේ තොරතුරු R2L සමඟ බෙදා ගන්නා ලදී; නියෝජිතයෙකු ඔබ හා සම්බන්ධ වනු ඇත. ආරක්ෂාවෙන් සිටින්න.',
     ta: 'நன்றி. உங்கள் விவரங்கள் R2L உடன் பகிரப்பட்டன; ஒரு பிரதிநிதி உங்களைத் தொடர்பு கொள்வார். பாதுகாப்பாக இருங்கள்.',
   },
+  // Asked once, right after the person first describes their problem.
+  askDetails: {
+    en: 'To understand whether your rights have been violated, and to guide you on the steps you can take, could you please explain in more detail what happened to you?',
+    si: 'ඔබගේ මානව හිමිකම් උල්ලංඝනය වී ඇත්දැයි හඳුනා ගැනීමටත්, ඒ සම්බන්ධයෙන් ගත හැකි ඉදිරි ක්‍රියාමාර්ග පිළිබඳව ඔබට මඟපෙන්වීමටත්, ඔබ මුහුණ දුන් සිදුවීම පිළිබඳව තවදුරටත් පැහැදිලි කළ හැකිද?',
+    ta: 'உங்கள் மனித உரிமைகள் மீறப்பட்டுள்ளனவா என்பதை அறியவும், நீங்கள் எடுக்கக்கூடிய அடுத்த நடவடிக்கைகள் குறித்து வழிகாட்டவும், உங்களுக்கு நடந்ததை இன்னும் விரிவாக விளக்க முடியுமா?',
+  },
+  // Asked every few messages instead of after every answer.
+  moreHelpQuestion: {
+    en: 'Is there anything else I can help you with?',
+    si: 'ඔබට තවත් උදව්වක් අවශ්‍යද?',
+    ta: 'வேறு ஏதாவது உதவி தேவையா?',
+  },
+  moreHelpYes: {
+    en: 'Of course. Please tell me what else you need help with.',
+    si: 'ඇත්තෙන්ම. ඔබට තවත් අවශ්‍ය කුමක්ද යන්න මට කියන්න.',
+    ta: 'நிச்சயமாக. உங்களுக்கு வேறு என்ன உதவி தேவை என்று சொல்லுங்கள்.',
+  },
   yes: { en: 'Yes', si: 'ඔව්', ta: 'ஆம்' },
   no: { en: 'No', si: 'නැහැ', ta: 'இல்லை' },
 };

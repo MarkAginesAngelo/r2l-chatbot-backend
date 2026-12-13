@@ -11,6 +11,7 @@ function createOpenAiMock() {
     translateToEnglish: jest.fn(async (text, sourceLang) => (sourceLang === 'en' ? text : `[en] ${text}`)),
     // By default the classifier has no opinion, so existing tests keep their scenario.
     classifyCase: jest.fn().mockResolvedValue(null),
+    classifySection: jest.fn().mockResolvedValue(null),
     generateAnswer: jest.fn().mockResolvedValue('MOCKED GROUNDED ANSWER'),
     generateOpenAnswer: jest.fn().mockResolvedValue('MOCKED OPEN ANSWER'),
   };

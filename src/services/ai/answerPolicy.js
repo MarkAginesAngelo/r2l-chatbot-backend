@@ -79,7 +79,8 @@ const KB_ONLY_HANDOFF = {
  * Decide how to answer a free-text message. Returns { reply, needsHuman }.
  * `kbOnlyHandoff` lets a channel keep its own wording for the old behaviour.
  */
-async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff }) {
+async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff, caseHint }) {
+  const hint = caseHint ? `\n\nCASE IDENTIFIED SO FAR: ${caseHint}. Stay within this area unless the person clearly changes topic. If their message is not about a rights or legal-help problem at all, say so kindly and ask what help they need.` : '';
   const mode = (await getSetting('ai_mode')) || 'hybrid';
   const grounded = chunks.length > 0 && bestScore >= threshold;
 
@@ -88,7 +89,7 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
       return { reply: (kbOnlyHandoff || KB_ONLY_HANDOFF)[language] || KB_ONLY_HANDOFF.en, needsHuman: true, emergency: false, wrapUp: false, basis: 'no_answer_found', mode, usedChunks: [] };
     }
     const reply = await generateAnswer({
-      systemPrompt: KB_ONLY_PROMPT,
+      systemPrompt: KB_ONLY_PROMPT + hint,
       userMessage: text,
       contextChunks: chunks,
       language,
@@ -99,7 +100,7 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
 
   const usedChunks = chunks.filter((c) => c.score >= Math.min(threshold, HYBRID_MIN_SCORE));
   const raw = await generateOpenAnswer({
-    systemPrompt: HYBRID_PROMPT,
+    systemPrompt: HYBRID_PROMPT + hint,
     userMessage: text,
     contextChunks: usedChunks,
     language,

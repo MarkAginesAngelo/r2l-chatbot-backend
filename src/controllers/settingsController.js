@@ -18,6 +18,8 @@ const DEFAULTS = {
   ai_mode: 'hybrid',
   // Turn a messaging channel off without redeploying. When off, incoming
   // messages on that channel get no reply (they are only logged).
+  // After the greeting, ask the person once to explain what happened in more detail.
+  ask_details_first: true,
   channel_messenger_enabled: true,
   channel_whatsapp_enabled: true,
 };
