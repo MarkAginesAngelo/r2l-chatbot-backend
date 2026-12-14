@@ -22,7 +22,11 @@ const DEFAULTS = {
   ask_details_first: true,
   channel_messenger_enabled: true,
   channel_whatsapp_enabled: true,
+  // Picture shown on the dashboard's logo/icon (a small image as a data URL), or null.
+  dashboard_avatar: null,
 };
+
+const AVATAR_MAX_CHARS = 400000; // ~300 KB of image; the dashboard sends a 256px picture
 
 async function getSetting(key) {
   const { rows } = await db.query('SELECT value FROM settings WHERE key = $1', [key]);
@@ -50,10 +54,21 @@ async function listSettings(req, res) {
   res.json({ settings: merged });
 }
 
+/** GET /api/settings/branding — what every staff member's sidebar needs (any role). */
+async function getBranding(req, res) {
+  res.json({ avatar: (await getSetting('dashboard_avatar')) || null });
+}
+
 async function updateSetting(req, res) {
   const { key } = req.params;
   const { value } = req.body;
   if (value === undefined) throw new AppError('value is required', 400);
+  if (key === 'dashboard_avatar' && value !== null) {
+    if (typeof value !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) {
+      throw new AppError('The picture must be a PNG, JPEG or WebP image', 400);
+    }
+    if (value.length > AVATAR_MAX_CHARS) throw new AppError('The picture is too large — choose a smaller image', 400);
+  }
 
   await db.query(
     `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
@@ -63,4 +78,4 @@ async function updateSetting(req, res) {
   res.json({ key, value });
 }
 
-module.exports = { isChannelEnabled, getSetting, listSettings, updateSetting, DEFAULTS };
+module.exports = { isChannelEnabled, getSetting, listSettings, updateSetting, getBranding, DEFAULTS };

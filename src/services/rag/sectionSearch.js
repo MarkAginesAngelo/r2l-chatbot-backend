@@ -4,15 +4,18 @@ const { ALWAYS_SEARCHED } = require('./sections');
 
 /**
  * Qdrant filter limiting a search to the documents filed under `sectionId`
- * (and section 8, contact details + general human rights). Returns undefined
- * when no processed document is filed there yet, so the caller searches the
- * whole knowledge base instead of finding nothing.
+ * plus the two shared sections (7: other fundamental & human rights, and
+ * 8: R2L contact details + general human rights). Other topic sections are
+ * never searched, so a police case is not answered from labour documents.
+ * Returns undefined only when the case is not identified yet (or nothing at
+ * all is filed in those sections), so the caller searches the whole base.
  */
 async function sectionFilter(sectionId) {
   if (!sectionId) return undefined;
+  const ids = [...new Set([Number(sectionId), ...ALWAYS_SEARCHED])];
   const { rows } = await db.query(
-    `SELECT id FROM documents WHERE status = 'processed' AND section IN ($1, $2)`,
-    [Number(sectionId), ALWAYS_SEARCHED]
+    `SELECT id FROM documents WHERE status = 'processed' AND section IN (${ids.map((_, i) => `$${i + 1}`).join(', ')})`,
+    ids
   );
   if (rows.length === 0) return undefined;
   return { should: rows.map((r) => ({ key: 'document_id', match: { value: r.id } })) };

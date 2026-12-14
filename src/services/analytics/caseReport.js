@@ -1,22 +1,18 @@
 const db = require('../../config/db');
-const { CATEGORIES } = require('../triage/categories');
-const { SCENARIOS_BY_CATEGORY } = require('../triage/scenarios');
+const { SECTIONS, LEGACY_CATEGORY_SECTION } = require('../rag/sections');
 
 const LANGUAGES = ['en', 'si', 'ta'];
 const CHANNELS = ['website', 'whatsapp', 'messenger'];
-const CATEGORY_KEYS = CATEGORIES.map((c) => c.key); // police, cyber, financial, land, family, danger
+const SECTION_IDS = SECTIONS.map((s) => s.id); // 1..8, see rag/sections.js
 const LANGUAGE_NAMES = { en: 'English', si: 'Sinhala', ta: 'Tamil' };
 const CHANNEL_NAMES = { website: 'Website', whatsapp: 'WhatsApp', messenger: 'Messenger' };
 
-const categoryLabel = (key) => CATEGORIES.find((c) => c.key === key)?.label || (key ? key : 'Not chosen yet');
-const scenarioLabel = (key) => {
-  if (!key) return '';
-  for (const list of Object.values(SCENARIOS_BY_CATEGORY)) {
-    const s = list.find((x) => x.key === key);
-    if (s) return s.label;
-  }
-  return key;
+const sectionLabel = (id) => {
+  const sec = SECTIONS.find((x) => x.id === Number(id));
+  return sec ? `${sec.id}. ${sec.en}` : 'Not identified yet';
 };
+/** The section of a case: the stored one, or the old category mapped to its section. */
+const sectionOf = (row) => row.section || LEGACY_CATEGORY_SECTION[row.category] || null;
 
 const startOfDay = (d) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 
@@ -47,9 +43,11 @@ function parseFilters(q = {}) {
     if (!CHANNELS.includes(q.channel)) throw bad(`channel must be one of ${CHANNELS.join(', ')}`);
     f.channel = q.channel;
   }
-  if (q.category && q.category !== 'all') {
-    if (!CATEGORY_KEYS.includes(q.category)) throw bad(`category must be one of ${CATEGORY_KEYS.join(', ')}`);
-    f.category = q.category;
+  const sec = q.section ?? q.category; // "category" is the old name of this filter
+  if (sec && sec !== 'all') {
+    if (sec === 'none') f.section = 'none';
+    else if (SECTION_IDS.includes(Number(sec))) f.section = Number(sec);
+    else throw bad(`section must be 1-${SECTION_IDS.length}, none or all`);
   }
   if (q.needsHuman && q.needsHuman !== 'all') {
     if (!['yes', 'no'].includes(q.needsHuman)) throw bad('needsHuman must be yes or no');
@@ -72,10 +70,9 @@ async function fetchCases(filters, { limit = 50000 } = {}) {
   if (filters.to) add('c.created_at <= ?', filters.to);
   if (filters.language) add('c.language = ?', filters.language);
   if (filters.channel) add('c.channel = ?', filters.channel);
-  if (filters.category) add('c.category = ?', filters.category);
 
   const { rows } = await db.query(
-    `SELECT c.id, c.created_at, c.updated_at, c.channel, c.language, c.category, c.scenario, c.status,
+    `SELECT c.id, c.created_at, c.updated_at, c.channel, c.language, c.category, c.section, c.status,
             cl.name AS client_name
        FROM conversations c
        LEFT JOIN clients cl ON cl.id = c.client_id
@@ -93,17 +90,18 @@ async function fetchCases(filters, { limit = 50000 } = {}) {
     createdAt: r.created_at,
     channel: r.channel,
     language: r.language,
-    category: r.category,
-    categoryLabel: categoryLabel(r.category),
-    scenario: r.scenario,
-    scenarioLabel: scenarioLabel(r.scenario),
+    section: sectionOf(r),
+    sectionLabel: sectionLabel(sectionOf(r)),
     status: r.status,
     needsHuman: r.status === 'needs_human' || handedOff.has(r.id),
     clientName: r.client_name || '',
   }));
-  if (filters.needsHuman === 'yes') return mapped.filter((r) => r.needsHuman);
-  if (filters.needsHuman === 'no') return mapped.filter((r) => !r.needsHuman);
-  return mapped;
+  let out = mapped;
+  if (filters.section === 'none') out = out.filter((r) => !r.section);
+  else if (filters.section) out = out.filter((r) => r.section === filters.section);
+  if (filters.needsHuman === 'yes') return out.filter((r) => r.needsHuman);
+  if (filters.needsHuman === 'no') return out.filter((r) => !r.needsHuman);
+  return out;
 }
 
 const tally = (rows, keyFn, order) => {
@@ -125,9 +123,9 @@ function summarise(rows) {
     noHumanNeeded: rows.length - needs,
     byLanguage: tally(rows, (r) => r.language || 'en', LANGUAGES).map((x) => ({ ...x, label: LANGUAGE_NAMES[x.key] || x.key })),
     byChannel: tally(rows, (r) => r.channel, CHANNELS).map((x) => ({ ...x, label: CHANNEL_NAMES[x.key] || x.key })),
-    byCategory: tally(rows, (r) => r.category || 'none', CATEGORY_KEYS).map((x) => ({
+    bySection: tally(rows, (r) => r.section || 'none', SECTION_IDS).map((x) => ({
       ...x,
-      label: x.key === 'none' ? 'Not chosen yet' : categoryLabel(x.key),
+      label: x.key === 'none' ? 'Not identified yet' : sectionLabel(x.key),
     })),
     byDay: tally(rows, day).sort((a, b) => (a.key < b.key ? -1 : 1)).map((x) => ({ date: x.key, count: x.count })),
   };
@@ -152,5 +150,5 @@ async function buildReport(query, { page = 1, pageSize = 25 } = {}) {
 
 module.exports = {
   buildReport, fetchCases, summarise, parseFilters, resolveRange,
-  LANGUAGES, CHANNELS, CATEGORY_KEYS, LANGUAGE_NAMES, CHANNEL_NAMES, categoryLabel,
+  LANGUAGES, CHANNELS, SECTION_IDS, LANGUAGE_NAMES, CHANNEL_NAMES, sectionLabel,
 };

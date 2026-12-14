@@ -226,12 +226,14 @@ async function classifyCase({ message, history = [], catalog, currentScenario })
  * Decides which knowledge-base section a person's problem belongs to.
  * sections: [{ id, en, describes }]. Returns { section, confidence } or null.
  */
-async function classifySection({ message, history = [], sections }) {
+async function classifySection({ message, history = [], sections, currentSection = null }) {
   try {
     const list = sections.map((s) => `${s.id} | ${s.en} | ${s.describes}`).join('\n');
+    // Only what the person said — the bot's own replies would bias the choice.
     const recent = history
-      .slice(-6)
-      .map((h) => `${h.role === 'user' ? 'Person' : 'Assistant'}: ${String(h.content).slice(0, 300)}`)
+      .filter((h) => h.role === 'user')
+      .slice(-5)
+      .map((h) => `Person: ${String(h.content).slice(0, 500)}`)
       .join('\n');
     const completion = await client.chat.completions.create({
       model: env.openai.chatModel,
@@ -243,8 +245,13 @@ async function classifySection({ message, history = [], sections }) {
           content:
             'You route messages sent to a Sri Lankan human-rights NGO helpline to the right knowledge-base section. ' +
             'The person may write Sinhala, Tamil or English, including Sinhala/Tamil typed in English letters. ' +
-            'Pick the ONE section that best matches the problem the person is describing (use earlier turns for context; ' +
-            'follow the person if they change topic). If someone is in immediate physical danger or threatened with violence right now, choose the emergency section. ' +
+            'Pick the ONE section that best matches the main problem the person is describing. Read what the PERSON said across the whole chat, ' +
+            'not just the last line: short answers such as "yesterday on my way home" belong to the case already being discussed. ' +
+            (currentSection
+              ? `The case so far is section ${currentSection.id} (${currentSection.en}); keep it unless the person clearly starts a different problem. `
+              : '') +
+            'Judge by the kind of harm and who caused it (for example police hitting someone is section 1 even if it also hurt them physically). ' +
+            'Choose "Other Fundamental & Human Rights" only when no more specific section fits. If someone is in immediate physical danger or threatened with violence right now, choose the emergency section. ' +
             'If the message is only a greeting/thanks or is not about any of these sections, return null. ' +
             'Reply with JSON only: {"section": <id number or null>, "confidence": <0 to 1>}.\n\n' +
             `Sections (id | name | covers):\n${list}`,

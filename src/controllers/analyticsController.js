@@ -46,7 +46,7 @@ async function conversationsOverTime(req, res) {
 
 /** GET /api/analytics/cases — filtered case analytics.
  * Query: period=today|7d|30d|90d (or from/to as YYYY-MM-DD), language=en|si|ta,
- * category=police|cyber|financial|land|family|danger, needsHuman=yes|no,
+ * section=1..8|none, needsHuman=yes|no,
  * channel=website|whatsapp|messenger, page, pageSize. Any filter can be "all". */
 async function cases(req, res) {
   const report = await buildReport(req.query, { page: req.query.page, pageSize: req.query.pageSize });

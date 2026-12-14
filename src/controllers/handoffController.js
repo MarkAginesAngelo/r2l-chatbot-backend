@@ -8,7 +8,7 @@ async function listHandoffs(req, res) {
        h.id AS handoff_id, h.status, h.requested_at, h.accepted_at, h.resolved_at,
        h.accepted_by, au.name AS accepted_by_name,
        c.id AS conversation_id, c.channel, c.language, c.client_id,
-       h.priority, c.handoff_status, c.consent_status, c.category,
+       h.priority, c.handoff_status, c.consent_status, c.category, c.section,
        cl.name AS client_name, cl.age AS client_age, cl.location AS client_location,
        cl.contact_phone AS client_contact_phone, cl.phone AS client_raw_phone
      FROM human_handoffs h

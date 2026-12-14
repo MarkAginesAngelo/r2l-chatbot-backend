@@ -71,7 +71,9 @@ const SECTIONS = [
   },
 ];
 
-const ALWAYS_SEARCHED = 8;
+// Searched together with the person's own section, whatever it is:
+// 7 (other fundamental & human rights) and 8 (R2L contacts + general rights).
+const ALWAYS_SEARCHED = [7, 8];
 
 function getSection(id) {
   return SECTIONS.find((s) => s.id === Number(id)) || null;
@@ -81,7 +83,11 @@ function isValidSection(id) {
   return Number.isInteger(Number(id)) && Number(id) >= 1 && Number(id) <= SECTIONS.length;
 }
 
-/** Sections the 'which section is this?' classifier may choose (8 is always searched anyway). */
-const TOPIC_SECTIONS = SECTIONS.filter((s) => s.id !== ALWAYS_SEARCHED);
+/** Sections the 'which section is this?' classifier may choose (8 is only contacts/general info). */
+const TOPIC_SECTIONS = SECTIONS.filter((s) => s.id !== 8);
 
 module.exports = { SECTIONS, TOPIC_SECTIONS, ALWAYS_SEARCHED, getSection, isValidSection };
+
+/** Old case-category keys -> section ids (for conversations recorded before sections existed). */
+const LEGACY_CATEGORY_SECTION = { police: 1, cyber: 2, financial: 3, land: 4, family: 5, danger: 6 };
+module.exports.LEGACY_CATEGORY_SECTION = LEGACY_CATEGORY_SECTION;

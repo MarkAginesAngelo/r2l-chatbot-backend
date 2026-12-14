@@ -10,7 +10,7 @@ function filterLines(filters) {
   lines.push(`Period: ${filters.from ? fmt(filters.from).slice(0, 10) : 'start'} to ${filters.to ? fmt(filters.to).slice(0, 10) : 'now'}`);
   lines.push(`Language: ${filters.language ? LANGUAGE_NAMES[filters.language] : 'All'}`);
   lines.push(`Channel: ${filters.channel ? CHANNEL_NAMES[filters.channel] : 'All'}`);
-  lines.push(`Category: ${filters.category || 'All'}`);
+  lines.push(`Section: ${filters.section || 'All'}`);
   lines.push(`Human agent needed: ${filters.needsHuman ? (filters.needsHuman === 'yes' ? 'Yes' : 'No') : 'All'}`);
   return lines;
 }
@@ -32,7 +32,7 @@ async function toExcel(report) {
   s.addRow(['Total cases', summary.total]);
   s.addRow(['Human agent needed', summary.needsHuman]);
   s.addRow(['No human agent needed', summary.noHumanNeeded]);
-  for (const [title, list] of [['By language', summary.byLanguage], ['By channel', summary.byChannel], ['By category', summary.byCategory]]) {
+  for (const [title, list] of [['By language', summary.byLanguage], ['By channel', summary.byChannel], ['By section', summary.bySection]]) {
     s.addRow([]);
     s.addRow([title]).font = { bold: true };
     list.forEach((x) => s.addRow([x.label, x.count]));
@@ -47,7 +47,7 @@ async function toExcel(report) {
     { header: 'Date (UTC)', key: 'date', width: 18 },
     { header: 'Channel', key: 'channel', width: 12 },
     { header: 'Language', key: 'language', width: 10 },
-    { header: 'Category', key: 'category', width: 44 },
+    { header: 'Section', key: 'section', width: 50 },
     { header: 'Scenario', key: 'scenario', width: 52 },
     { header: 'Human agent needed', key: 'needs', width: 18 },
     { header: 'Status', key: 'status', width: 14 },
@@ -61,7 +61,7 @@ async function toExcel(report) {
       date: fmt(r.createdAt),
       channel: CHANNEL_NAMES[r.channel] || r.channel,
       language: LANGUAGE_NAMES[r.language] || r.language,
-      category: r.categoryLabel,
+      section: r.sectionLabel,
       scenario: r.scenarioLabel,
       needs: yesNo(r.needsHuman),
       status: r.status,
@@ -89,7 +89,7 @@ function toPdf(report) {
 
     doc.fontSize(12).text(`Total cases: ${summary.total}    Human agent needed: ${summary.needsHuman}    Not needed: ${summary.noHumanNeeded}`);
     doc.moveDown(0.5);
-    for (const [title, list] of [['By language', summary.byLanguage], ['By channel', summary.byChannel], ['By category', summary.byCategory]]) {
+    for (const [title, list] of [['By language', summary.byLanguage], ['By channel', summary.byChannel], ['By section', summary.bySection]]) {
       doc.fontSize(11).font('Helvetica-Bold').text(title).font('Helvetica').fontSize(10);
       list.forEach((x) => doc.text(`   ${x.label}: ${x.count}`));
       doc.moveDown(0.4);
@@ -97,7 +97,7 @@ function toPdf(report) {
 
     doc.addPage().fontSize(12).font('Helvetica-Bold').text('Cases').font('Helvetica').moveDown(0.3);
     const cols = [
-      ['Date', 80], ['Channel', 62], ['Lang', 38], ['Category', 150], ['Human?', 44], ['Status', 60],
+      ['Date', 80], ['Channel', 62], ['Lang', 38], ['Section', 150], ['Human?', 44], ['Status', 60],
     ];
     const drawHeader = () => {
       doc.font('Helvetica-Bold').fontSize(8);
@@ -112,7 +112,7 @@ function toPdf(report) {
       if (doc.y > 770) { doc.addPage(); drawHeader(); }
       const y = doc.y;
       let x = 40;
-      const cells = [fmt(r.createdAt), CHANNEL_NAMES[r.channel] || r.channel, r.language, shortCat(r.categoryLabel), yesNo(r.needsHuman), r.status];
+      const cells = [fmt(r.createdAt), CHANNEL_NAMES[r.channel] || r.channel, r.language, shortCat(r.sectionLabel), yesNo(r.needsHuman), r.status];
       doc.fontSize(8);
       cells.forEach((t, i) => { doc.text(String(t), x, y, { width: cols[i][1], lineBreak: false }); x += cols[i][1]; });
       doc.y = y + 12;

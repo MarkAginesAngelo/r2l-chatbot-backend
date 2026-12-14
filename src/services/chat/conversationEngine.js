@@ -293,8 +293,13 @@ async function retrieveContext(conversation, text, language, priorTurns) {
   const contextualQuery = personContext ? `${personContext} ${retrievalQuery}` : retrievalQuery;
 
   // Work out which of the 8 knowledge-base sections this problem belongs to.
-  const found = await classifySection({ message: text, history: priorTurns, sections: TOPIC_SECTIONS });
-  if (found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) && found.section !== conversation.section) {
+  const found = await classifySection({
+    message: text,
+    history: priorTurns,
+    sections: TOPIC_SECTIONS,
+    currentSection: conversation.section ? getSection(conversation.section) : null,
+  });
+  if (found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) && found.section !== 8 && found.section !== conversation.section) {
     const sec = getSection(found.section);
     await setConversation(conversation, { section: sec.id, category: sec.legacyCategory, scenario: null });
   }
@@ -305,16 +310,21 @@ async function retrieveContext(conversation, text, language, priorTurns) {
   let chunks = await searchQueries(queries, { limit: topK, filter });
   let bestScore = chunks[0]?.score ?? 0;
 
-  // Nothing good in that section — look across the whole knowledge base.
-  ({ chunks, bestScore } = await widenToAllDocuments({
-    query: contextualQuery,
-    originalText: text,
-    language,
-    topK,
-    chunks,
-    bestScore,
-    threshold,
-  }));
+  // Once the case is identified, answers come ONLY from its own section plus
+  // the shared sections 7 and 8 — never from other topic sections. Only when
+  // the case is not identified yet (or the section has no documents at all)
+  // is the whole knowledge base searched.
+  if (!filter) {
+    ({ chunks, bestScore } = await widenToAllDocuments({
+      query: contextualQuery,
+      originalText: text,
+      language,
+      topK,
+      chunks,
+      bestScore,
+      threshold,
+    }));
+  }
 
   return { chunks, bestScore, threshold };
 }
@@ -380,13 +390,26 @@ async function conversationTurn(conversation, text, channel, language) {
   await setConversation(conversation, { stage });
   const reply = parts.join('\n\n');
   const used = answer.usedChunks || [];
+  // which section each source document is filed under (shown in the dashboard)
+  const sectionByDoc = new Map();
+  const docIds = [...new Set(used.map((c) => c.documentId).filter(Boolean))];
+  if (docIds.length) {
+    try {
+      const { rows } = await db.query(
+        `SELECT id, section FROM documents WHERE id IN (${docIds.map((_, i) => `$${i + 1}`).join(', ')})`,
+        docIds
+      );
+      rows.forEach((r) => sectionByDoc.set(r.id, r.section));
+    } catch (err) {
+      /* the section label is informational only */
+    }
+  }
   await storeMessage(conversation.id, 'ai', reply, language, used.map((c) => c.chunkId).filter(Boolean), {
     basis: answer.basis || 'general_ai',
     mode: answer.mode,
     bestScore: Number(bestScore.toFixed(3)),
     threshold,
-    category: conversation.category || null,
-    scenario: conversation.scenario || null,
+    section: conversation.section || null,
     emergency: !!answer.emergency,
     handoff: !!answer.needsHuman,
     sources: used.map((c) => ({
@@ -395,6 +418,7 @@ async function conversationTurn(conversation, text, channel, language) {
       title: c.title || null,
       score: Number((c.score ?? 0).toFixed(3)),
       curated: !c.documentId,
+      section: sectionByDoc.get(c.documentId) || null,
       excerpt: String(c.content || '').slice(0, 400),
     })),
   });
@@ -411,7 +435,7 @@ async function conversationTurn(conversation, text, channel, language) {
  * (returns null so the normal answer path handles the emergency).
  */
 async function handleIntake(conversation, text, channel, language, firstContact) {
-  const found = await classifySection({ message: text, history: [], sections: TOPIC_SECTIONS });
+  const found = await classifySection({ message: text, history: [], sections: TOPIC_SECTIONS, currentSection: null });
   const sectionId = found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) ? found.section : null;
 
   if (sectionId === 6) return null; // emergency — answer straight away

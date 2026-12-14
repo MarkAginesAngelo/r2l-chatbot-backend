@@ -39,9 +39,10 @@ beforeEach(() => {
 });
 
 describe('section-based retrieval', () => {
-  it('searches only the documents of the identified section plus section 8', async () => {
+  it('searches only the documents of the identified section plus sections 7 and 8', async () => {
     const labour = await addDoc(3);
     const contacts = await addDoc(8);
+    const general = await addDoc(7);
     const police = await addDoc(1);
     await addDoc(3, 'failed'); // not processed -> never searched
     openaiClient.classifySection.mockResolvedValue({ section: 3, confidence: 0.9 });
@@ -49,7 +50,7 @@ describe('section-based retrieval', () => {
 
     const [, options] = retrieveRelevantChunks.mock.calls[0];
     const ids = options.filter.should.map((c) => c.match.value).sort();
-    expect(ids).toEqual([labour, contacts].sort());
+    expect(ids).toEqual([labour, contacts, general].sort());
     expect(ids).not.toContain(police);
     expect(await convo()).toMatchObject({ section: 3, category: 'financial' });
   });
@@ -83,13 +84,27 @@ describe('section-based retrieval', () => {
     expect(options.filter).toBeUndefined();
   });
 
-  it('widens to every document when the section has nothing relevant', async () => {
-    await addDoc(5);
+  it('never falls back to other sections, even when its own section has nothing relevant', async () => {
+    await addDoc(5); await addDoc(1);
     openaiClient.classifySection.mockResolvedValue({ section: 5, confidence: 0.9 });
-    retrieveRelevantChunks.mockResolvedValueOnce([{ ...hit(), score: 0.1 }]).mockResolvedValue([hit()]);
+    retrieveRelevantChunks.mockResolvedValue([{ ...hit(), score: 0.1 }]);
     await wa()('What are my rights when arrested?');
-    const filters = retrieveRelevantChunks.mock.calls.map((c) => c[1].filter);
-    expect(filters.some((f) => f === undefined)).toBe(true);
+    expect(retrieveRelevantChunks.mock.calls.length).toBeGreaterThan(0);
+    retrieveRelevantChunks.mock.calls.forEach((c) => expect(c[1].filter).toBeDefined());
+  });
+
+  it('police case: details answer is searched in section 1 (+7, 8) only', async () => {
+    const police = await addDoc(1); const labour = await addDoc(3); const rights = await addDoc(7); const contact = await addDoc(8);
+    await setSetting('ask_details_first', true);
+    const send = wa('94775550000');
+    openaiClient.classifySection.mockResolvedValue({ section: 1, confidence: 0.9 });
+    const first = await send('police attacked me without any reason');
+    expect(first.stage).toBe('awaiting_details');
+    const r = await send('yesterday when I was coming home the police hit me for no reason');
+    expect(r.reply).toBe('Here is what you can do.');
+    const ids = retrieveRelevantChunks.mock.calls[0][1].filter.should.map((c) => c.match.value).sort();
+    expect(ids).toEqual([police, rights, contact].sort());
+    expect(ids).not.toContain(labour);
   });
 
   it('tells the AI which case area was identified', async () => {

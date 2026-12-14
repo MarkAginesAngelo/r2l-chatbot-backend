@@ -65,21 +65,34 @@ describe('GET /api/analytics/cases', () => {
   it('filters by language, channel, category and human-needed, and combines them', async () => {
     expect((await get('/api/analytics/cases?language=si')).body.summary.total).toBe(1);
     expect((await get('/api/analytics/cases?channel=website')).body.summary.total).toBe(2);
-    expect((await get('/api/analytics/cases?category=cyber')).body.summary.total).toBe(1);
+    expect((await get('/api/analytics/cases?section=2')).body.summary.total).toBe(1);
+    // the old ?category= name keeps working
+    expect((await get('/api/analytics/cases?category=2')).body.summary.total).toBe(1);
     expect((await get('/api/analytics/cases?needsHuman=yes')).body.summary.total).toBe(2);
     expect((await get('/api/analytics/cases?needsHuman=no')).body.summary.total).toBe(2);
     const combo = await get('/api/analytics/cases?channel=website&needsHuman=yes&language=en');
     expect(combo.body.summary.total).toBe(1);
-    expect(combo.body.cases.rows[0].categoryLabel).toMatch(/Financial/);
+    expect(combo.body.cases.rows[0].sectionLabel).toBe('3. Economic, Social & Labour Rights');
     expect((await get('/api/analytics/cases?language=all&channel=all')).body.summary.total).toBe(4);
   });
 
   it('rejects unknown filter values and paginates', async () => {
     expect((await get('/api/analytics/cases?language=fr')).status).toBe(400);
-    expect((await get('/api/analytics/cases?category=nope')).status).toBe(400);
+    expect((await get('/api/analytics/cases?section=nope')).status).toBe(400);
+    expect((await get('/api/analytics/cases?section=9')).status).toBe(400);
     const p = await get('/api/analytics/cases?pageSize=2&page=2');
     expect(p.body.cases.rows).toHaveLength(2);
     expect(p.body.cases.total).toBe(4);
+  });
+});
+
+describe('analytics by section', () => {
+  it('counts cases under the 8 sections (old categories map to their section)', async () => {
+    const r = await get('/api/analytics/cases?period=all');
+    const by = Object.fromEntries(r.body.summary.bySection.map((x) => [x.key, x.count]));
+    expect(by).toMatchObject({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 0, 6: 0, 7: 0, 8: 0 });
+    expect(r.body.summary.bySection).toHaveLength(8);
+    expect(r.body.summary.bySection[0].label).toBe('1. Police Misconduct, Torture & Personal Liberty');
   });
 });
 
