@@ -1,4 +1,5 @@
 const { generateAnswer, generateOpenAnswer } = require('./openaiClient');
+const { missingContacts } = require('./contactCheck');
 const { getSetting } = require('../../controllers/settingsController');
 
 const KB_ONLY_PROMPT = `You are the official assistant for Right to Life Sri Lanka (R2L), an NGO.
@@ -81,7 +82,20 @@ const KB_ONLY_HANDOFF = {
  * Decide how to answer a free-text message. Returns { reply, needsHuman }.
  * `kbOnlyHandoff` lets a channel keep its own wording for the old behaviour.
  */
-async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff, caseHint, topicMode = false }) {
+// The FIRST real answer about a problem must be complete and specific.
+const FIRST_ANSWER_RULES = (today) => `
+
+THIS IS THE FIRST ANSWER ABOUT THIS PERSON'S PROBLEM, so it must be complete and specific (it may be up to about 300 words; this overrides the usual length). Include, for THIS case:
+1. One short, caring sentence about what they described.
+2. The immediate steps that fit their situation, in order.
+3. EVERY relevant organisation or office from the knowledge-base passages, each with its phone number(s), e-mail and website exactly as written in the passages — never invent or alter a contact detail. Do not leave out an organisation that applies to this case.
+4. How to make the complaint and what to put in it.
+5. The evidence and documents they should keep.
+Leave out a part only when it clearly does not apply (for example steps for being in custody when the person is not in custody).
+TIMING: today is ${today}. If it happened just now / today / yesterday / in the last few days, put the urgent steps first (safety, medical care, saving evidence, complaining at once). If it happened a while ago, skip steps that only apply right now, say honestly that some evidence may no longer exist, and mention any deadline for legal action that the passages give, advising legal advice. If they did not say when, answer normally and do not guess.
+Do not ask for personal details. You may ask at most ONE short question at the end only if one specific fact is truly needed.`;
+
+async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff, caseHint, topicMode = false, firstAnswer = false, today = '' }) {
   const topic = topicMode
     ? `\n\nAPPROVED GUIDANCE FOR THIS PERSON'S CASE: the FIRST passages below are R2L's approved guidance for exactly this case (initial answer and follow-up information). ` +
       `Base your answer on them. Answer exactly what the person has just asked, using the specific steps, organisations, laws and phone numbers from those passages, ` +
@@ -106,13 +120,34 @@ async function composeAnswer({ text, language, chunks, bestScore, threshold, his
   }
 
   const usedChunks = chunks.filter((c) => c.score >= Math.min(threshold, HYBRID_MIN_SCORE));
-  const raw = await generateOpenAnswer({
-    systemPrompt: HYBRID_PROMPT + hint,
+  const systemPrompt = HYBRID_PROMPT + hint + (firstAnswer ? FIRST_ANSWER_RULES(today) : '');
+  let raw = await generateOpenAnswer({
+    systemPrompt,
     userMessage: text,
     contextChunks: usedChunks,
     language,
     history,
   });
+  // The first answer must carry the organisations' contact details. If the passages have
+  // some and the answer used none of them, ask once more.
+  if (firstAnswer && usedChunks.length) {
+    const passageText = usedChunks.map((c) => c.content).join('\n');
+    const available = missingContacts(passageText, '');
+    const missing = missingContacts(passageText, raw);
+    if (available.length >= 2 && missing.length === available.length) {
+      try {
+        raw = await generateOpenAnswer({
+          systemPrompt: systemPrompt + '\n\nYOUR PREVIOUS DRAFT HAD NO PHONE NUMBERS OR LINKS. Rewrite it so that it includes the relevant organisations with their phone numbers, e-mail addresses and websites from the passages.',
+          userMessage: text,
+          contextChunks: usedChunks,
+          language,
+          history,
+        });
+      } catch (err) {
+        /* keep the first draft */
+      }
+    }
+  }
   const emergency = /\[\[EMERGENCY\]\]/.test(raw);
   const needsHuman = emergency || /\[\[HANDOFF\]\]/.test(raw);
   let wrapUp = /\[\[WRAP_UP\]\]/.test(raw);

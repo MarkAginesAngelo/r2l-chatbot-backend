@@ -298,8 +298,8 @@ async function handleFlowStage(conversation, text, channel, language) {
 // ---------------------------------------------------------------------------
 // an ordinary conversational turn
 // ---------------------------------------------------------------------------
-async function retrieveContext(conversation, text, language, priorTurns) {
-  const topK = await getSetting('retrieval_top_k');
+async function retrieveContext(conversation, text, language, priorTurns, { minTopK = 0 } = {}) {
+  const topK = Math.max(Number(await getSetting('retrieval_top_k')) || 5, minTopK);
   const threshold = await getSetting('low_confidence_threshold');
   const retrievalQuery = await translateToEnglish(text, language);
 
@@ -436,7 +436,18 @@ async function tryEntryAnswer(conversation, text, language, priorTurns) {
 async function conversationTurn(conversation, text, channel, language) {
   const recent = await getRecentMessages(conversation.id, 12);
   const priorTurns = recent.slice(0, -1); // the current message is already stored
-  const retrieved = await retrieveContext(conversation, text, language, priorTurns);
+  // Has the bot already given a real (not fixed-message) answer in this conversation?
+  const { rows: aiRows } = await db.query(`SELECT answer_meta FROM messages WHERE conversation_id = $1 AND sender_type = 'ai'`, [conversation.id]);
+  const answeredBefore = aiRows.some((r) => {
+    try {
+      const m = typeof r.answer_meta === 'string' ? JSON.parse(r.answer_meta) : r.answer_meta;
+      return m && (m.basis === 'knowledge_base' || m.basis === 'general_ai');
+    } catch (err) {
+      return false;
+    }
+  });
+  const firstAnswer = !answeredBefore;
+  const retrieved = await retrieveContext(conversation, text, language, priorTurns, { minTopK: firstAnswer ? 8 : 0 });
   const { bestScore, threshold } = retrieved;
   let { chunks } = retrieved;
 
@@ -469,6 +480,8 @@ async function conversationTurn(conversation, text, channel, language) {
     kbOnlyHandoff: undefined,
     caseHint: conversation.section ? getSection(conversation.section)?.en : null,
     topicMode,
+    firstAnswer,
+    today: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(new Date()),
   });
 
   const parts = [answer.reply];

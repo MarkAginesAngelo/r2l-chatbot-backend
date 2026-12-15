@@ -91,3 +91,45 @@ it('the method can be changed from Settings, and only to a valid value', async (
   const ok = await request(app).put('/api/settings/kb_mode').set('Authorization', token).send({ value: 'classic' });
   expect(ok.status).toBe(200);
 });
+
+describe('the first answer carries the organisations and phone numbers', () => {
+  const send = (id) => (text) => handleIncomingMessage({ channel: 'whatsapp', externalId: id, text });
+  const passage = (n) => ({ score: 0.9, documentId: uuidv4(), chunkId: uuidv4(), title: 'd', content: `HRCSL 1996 / 011 250 5575 https://hrcsl.lk/make-a-complaint passage ${n}` });
+
+  beforeEach(async () => {
+    await setMode('classic');
+    await mockDb.query(`UPDATE settings SET value = 'false' WHERE key = 'ask_details_first'`);
+    openaiClient.detectLanguage.mockResolvedValue('si');
+    openaiClient.classifySection.mockResolvedValue({ section: 1, confidence: 0.9 });
+    retrieveRelevantChunks.mockResolvedValue([passage(1), passage(2)]);
+  });
+
+  it('first answer: complete-answer rules, today\'s date and a wider search; later answers: normal rules', async () => {
+    openaiClient.generateOpenAnswer.mockResolvedValue('Call 1996 or 011 250 5575');
+    const s = send('94779990000');
+    await s('පොලිසියෙන් මට ගැහුවා');
+    const first = openaiClient.generateOpenAnswer.mock.calls[0][0].systemPrompt;
+    expect(first).toMatch(/FIRST ANSWER ABOUT THIS PERSON'S PROBLEM/);
+    expect(first).toMatch(/today is \d{4}-\d{2}-\d{2}/);
+    expect(first).toMatch(/EVERY relevant organisation/);
+    expect(retrieveRelevantChunks.mock.calls[0][1].limit).toBeGreaterThanOrEqual(8);
+
+    await s('තව විස්තර දෙන්න');
+    const second = openaiClient.generateOpenAnswer.mock.calls[1][0].systemPrompt;
+    expect(second).not.toMatch(/FIRST ANSWER ABOUT THIS PERSON'S PROBLEM/);
+  });
+
+  it('asks once more when the first draft leaves out every phone number and link', async () => {
+    openaiClient.generateOpenAnswer.mockResolvedValueOnce('Make a complaint to the authorities.').mockResolvedValueOnce('Call HRCSL 1996 / 011 250 5575 https://hrcsl.lk/make-a-complaint');
+    const r = await send('94779990001')('පොලිසියෙන් මට ගැහුවා');
+    expect(openaiClient.generateOpenAnswer).toHaveBeenCalledTimes(2);
+    expect(openaiClient.generateOpenAnswer.mock.calls[1][0].systemPrompt).toMatch(/NO PHONE NUMBERS OR LINKS/);
+    expect(r.reply).toMatch(/011 250 5575/);
+  });
+
+  it('does not retry when the draft already has the contact details', async () => {
+    openaiClient.generateOpenAnswer.mockResolvedValue('HRCSL 1996 / 011 250 5575 https://hrcsl.lk/make-a-complaint');
+    await send('94779990002')('පොලිසියෙන් මට ගැහුවා');
+    expect(openaiClient.generateOpenAnswer).toHaveBeenCalledTimes(1);
+  });
+});
