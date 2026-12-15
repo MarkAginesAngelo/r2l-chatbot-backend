@@ -29,7 +29,14 @@ async function ingestDocument(documentId) {
   const doc = rows[0];
   if (!doc) throw new Error(`Document ${documentId} not found`);
 
-  await db.query('UPDATE documents SET status = $1 WHERE id = $2', ['processing', documentId]);
+  // A document that already has passages is being RE-processed: the old
+  // passages stay searchable until the new ones are fully stored, and are only
+  // then replaced. If anything fails, the old passages are kept untouched.
+  const { rows: oldChunks } = await db.query('SELECT id, qdrant_point_id FROM document_chunks WHERE document_id = $1', [documentId]);
+  const replacing = oldChunks.length > 0;
+  const newChunkIds = [];
+  const newPointIds = [];
+  if (!replacing) await db.query('UPDATE documents SET status = $1 WHERE id = $2', ['processing', documentId]);
 
   try {
     const rawText = await extractText(doc.file_path, doc.file_type);
@@ -56,6 +63,8 @@ async function ingestDocument(documentId) {
     for (let i = 0; i < pieces.length; i += 1) {
       const chunkId = uuidv4();
       const pointId = uuidv4();
+      newChunkIds.push(chunkId);
+      newPointIds.push(pointId);
 
       await db.query(
         `INSERT INTO document_chunks (id, document_id, chunk_index, content, qdrant_point_id, stage, entry_code, entry_title, entry_question)
@@ -79,10 +88,22 @@ async function ingestDocument(documentId) {
     const chunks = pieces;
 
     await qdrant.upsertPoints(points);
+
+    if (replacing) {
+      // the new passages are stored; now (and only now) retire the old ones
+      for (const c of oldChunks) await db.query('DELETE FROM document_chunks WHERE id = $1', [c.id]);
+      await qdrant.deletePointsByIds(oldChunks.map((c) => c.qdrant_point_id).filter(Boolean)).catch(() => {});
+    }
     await db.query('UPDATE documents SET status = $1 WHERE id = $2', ['processed', documentId]);
     return { chunkCount: chunks.length };
   } catch (err) {
-    await db.query('UPDATE documents SET status = $1 WHERE id = $2', ['failed', documentId]);
+    if (replacing) {
+      // keep the old passages; discard whatever part of the new ones was stored
+      for (const id of newChunkIds) await db.query('DELETE FROM document_chunks WHERE id = $1', [id]).catch(() => {});
+      await qdrant.deletePointsByIds(newPointIds).catch(() => {});
+    } else {
+      await db.query('UPDATE documents SET status = $1 WHERE id = $2', ['failed', documentId]);
+    }
     throw err;
   }
 }

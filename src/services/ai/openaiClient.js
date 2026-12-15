@@ -306,7 +306,7 @@ async function selectEntry({ text, history = [], entries, answeredTitle = null }
     const parsed = JSON.parse(completion.choices[0].message.content);
     const n = Number(parsed.topic);
     if (!Number.isInteger(n) || !entries.some((e) => e.n === n)) return null;
-    return (Number(parsed.confidence) || 0) >= 0.5 ? n : null;
+    return (Number(parsed.confidence) || 0) >= 0.4 ? n : null;
   } catch (err) {
     return null;
   }

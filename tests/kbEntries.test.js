@@ -9,6 +9,7 @@ jest.mock('../src/services/rag/qdrantClient', () => ({
   ensureCollection: jest.fn().mockResolvedValue(),
   upsertPoints: jest.fn().mockResolvedValue(),
   deletePointsByDocumentId: jest.fn().mockResolvedValue(),
+  deletePointsByIds: jest.fn().mockResolvedValue(),
 }));
 
 const os = require('os');
@@ -241,5 +242,63 @@ describe('topic matching without an identified section, and topic-grounded follo
     const { rows } = await mockDb.query(`SELECT answer_meta FROM messages WHERE sender_type = 'ai' ORDER BY created_at DESC LIMIT 1`);
     const meta = typeof rows[0].answer_meta === 'string' ? JSON.parse(rows[0].answer_meta) : rows[0].answer_meta;
     expect(meta.topics).toEqual({ available: 1, matched: null });
+  });
+});
+
+describe('upgrading documents that were uploaded the old way', () => {
+  const { upgradeLegacyDocuments } = require('../src/services/rag/upgradeDocuments');
+
+  it('re-processes old-format Q&A documents, leaves other documents and already-upgraded ones alone', async () => {
+    mockDb.__reset(); jest.clearAllMocks();
+    openaiClient.embedBatch.mockImplementation(async (texts) => texts.map(() => new Array(8).fill(0.1)));
+    const mk = async (name, text, withStage) => {
+      const file = path.join(os.tmpdir(), `${name}-${uuidv4()}.txt`);
+      fs.writeFileSync(file, text);
+      const id = uuidv4();
+      await mockDb.query(`INSERT INTO documents (id, title, file_path, file_type, language, status, section) VALUES ($1,$2,$3,'txt','si','processed',1)`, [id, name, file.replace(/\\/g, '/')]);
+      await mockDb.query(`INSERT INTO document_chunks (id, document_id, chunk_index, content, stage) VALUES ($1,$2,0,'old chunk',$3)`, [uuidv4(), id, withStage ? 'initial' : null]);
+      return id;
+    };
+    const oldQa = await mk('old', DOC, false);
+    const upgradedAlready = await mk('new', DOC, true);
+    const contacts = await mk('contacts', 'R2L | ආයතනික සම්බන්ධතා\nලිපිනය : Colombo\nදුරකථන : 011', false);
+
+    const ids = await upgradeLegacyDocuments();
+    expect(ids).toEqual([oldQa]);
+    const stages = (await mockDb.query('SELECT stage FROM document_chunks WHERE document_id = $1 ORDER BY chunk_index', [oldQa])).rows.map((r) => r.stage);
+    expect(stages).toEqual(['initial', 'detail']);
+    expect(qdrant.deletePointsByIds).toHaveBeenCalled(); // old vectors retired after the new ones were stored
+    expect((await mockDb.query('SELECT content FROM document_chunks WHERE document_id = $1', [contacts])).rows[0].content).toBe('old chunk');
+    expect((await mockDb.query('SELECT content FROM document_chunks WHERE document_id = $1', [upgradedAlready])).rows[0].content).toBe('old chunk');
+  });
+});
+
+describe('a failed re-processing never loses the document', () => {
+  it('keeps the old passages and status when the new ones cannot be stored', async () => {
+    mockDb.__reset(); jest.clearAllMocks();
+    const file = path.join(os.tmpdir(), `qa-${uuidv4()}.txt`);
+    fs.writeFileSync(file, DOC);
+    const id = uuidv4(); const oldChunk = uuidv4();
+    await mockDb.query(`INSERT INTO documents (id, title, file_path, file_type, language, status, section) VALUES ($1,'d','${file.replace(/\\/g, '/')}','txt','si','processed',1)`, [id]);
+    await mockDb.query(`INSERT INTO document_chunks (id, document_id, chunk_index, content, qdrant_point_id) VALUES ($1,$2,0,'old searchable text',$3)`, [oldChunk, id, uuidv4()]);
+    openaiClient.embedBatch.mockRejectedValueOnce(new Error('OpenAI is down'));
+
+    await expect(ingestDocument(id)).rejects.toThrow(/OpenAI is down/);
+    const chunks = (await mockDb.query('SELECT id, content FROM document_chunks WHERE document_id = $1', [id])).rows;
+    expect(chunks).toEqual([{ id: oldChunk, content: 'old searchable text' }]);
+    expect((await mockDb.query('SELECT status FROM documents WHERE id = $1', [id])).rows[0].status).toBe('processed');
+    fs.unlinkSync(file);
+  });
+
+  it('a failed first-time upload is still marked failed', async () => {
+    mockDb.__reset(); jest.clearAllMocks();
+    const file = path.join(os.tmpdir(), `qa-${uuidv4()}.txt`);
+    fs.writeFileSync(file, DOC);
+    const id = uuidv4();
+    await mockDb.query(`INSERT INTO documents (id, title, file_path, file_type, language, status, section) VALUES ($1,'d','${file.replace(/\\/g, '/')}','txt','si','pending',1)`, [id]);
+    openaiClient.embedBatch.mockRejectedValueOnce(new Error('OpenAI is down'));
+    await expect(ingestDocument(id)).rejects.toThrow();
+    expect((await mockDb.query('SELECT status FROM documents WHERE id = $1', [id])).rows[0].status).toBe('failed');
+    fs.unlinkSync(file);
   });
 });

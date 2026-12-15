@@ -6,6 +6,7 @@ const {
   importFromUrl,
   listDocuments,
   updateDocument,
+  reprocessAll,
   deleteDocument,
 } = require('../controllers/documentController');
 const env = require('../config/env');
@@ -22,6 +23,7 @@ router.use(authenticate, authorize('super_admin', 'admin'));
 router.get('/', listDocuments);
 router.post('/', upload.single('file'), uploadDocument);
 router.post('/from-url', importFromUrl);
+router.post('/reprocess', reprocessAll);
 router.patch('/:id', updateDocument);
 router.delete('/:id', deleteDocument);
 

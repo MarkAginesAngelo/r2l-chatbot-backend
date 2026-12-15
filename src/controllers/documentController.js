@@ -70,7 +70,16 @@ async function listDocuments(req, res) {
   const { rows } = await db.query(
     `SELECT id, title, file_type, language, status, source_url, section, created_at FROM documents ORDER BY created_at DESC`
   );
-  res.json({ documents: rows });
+  // which documents are stored as approved question-and-answer topics
+  const { rows: staged } = await db.query(`SELECT document_id, stage FROM document_chunks WHERE stage IS NOT NULL`);
+  const stages = new Map();
+  for (const r of staged) stages.set(r.document_id, [...(stages.get(r.document_id) || []), r.stage]);
+  res.json({
+    documents: rows.map((d) => {
+      const s = stages.get(d.id) || [];
+      return { ...d, qa: s.length ? (s.includes('detail') ? 'initial+detail' : 'initial') : null };
+    }),
+  });
 }
 
 /** Moves a document to another section (no re-processing needed). */
@@ -84,6 +93,27 @@ async function updateDocument(req, res) {
   );
   if (!rows[0]) throw new AppError('Document not found', 404);
   res.json(rows[0]);
+}
+
+/**
+ * Re-reads every document with the current ingestion rules (for documents that
+ * were uploaded before the question-and-answer format was understood). Each
+ * file is processed again; its old passages are replaced only once the new
+ * ones are safely stored, so a failure never leaves a document unsearchable.
+ */
+async function reprocessAll(req, res) {
+  const { rows } = await db.query('SELECT id FROM documents ORDER BY created_at');
+  let queued = 0;
+  for (const { id } of rows) {
+    try {
+      // the old passages stay searchable until the new ones are stored (see ingestDocument)
+      await enqueueIngestion(id);
+      queued += 1;
+    } catch (err) {
+      logger.error(`[documents] Could not reprocess ${id}: ${err.message}`, { stack: err.stack });
+    }
+  }
+  res.status(202).json({ queued, total: rows.length });
 }
 
 async function deleteDocument(req, res) {
@@ -103,4 +133,4 @@ async function deleteDocument(req, res) {
   res.status(204).send();
 }
 
-module.exports = { uploadDocument, importFromUrl, listDocuments, updateDocument, deleteDocument };
+module.exports = { uploadDocument, importFromUrl, listDocuments, updateDocument, reprocessAll, deleteDocument };

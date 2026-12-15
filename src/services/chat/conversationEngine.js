@@ -4,7 +4,7 @@ const { retrieveRelevantChunks } = require('../rag/retrievalService');
 const { detectLanguage, translateToEnglish } = require('../ai/openaiClient');
 const { getSetting } = require('../../controllers/settingsController');
 const { notifyStaff } = require('../../config/socket');
-const { classifySection, selectEntry, presentEntry } = require('../ai/openaiClient');
+const { classifySection, selectEntry, presentEntry, translateText } = require('../ai/openaiClient');
 const { TOPIC_SECTIONS, getSection, isValidSection } = require('../rag/sections');
 const { sectionFilter, searchQueries, listEntries, getEntryStage } = require('../rag/sectionSearch');
 const { buildReplyParts } = require('../triage/replyFormatter');
@@ -326,6 +326,16 @@ async function retrieveContext(conversation, text, language, priorTurns) {
 
   const filter = await sectionFilter(conversation.section);
   const queries = language === 'en' ? [contextualQuery] : [contextualQuery, text];
+  // Sinhala typed in English letters ("mata policeyn gahuwa") matches the
+  // Sinhala documents poorly; also search with the same words in Sinhala script.
+  if (language === 'si' && /[A-Za-z]{3,}/.test(text)) {
+    try {
+      const sinhala = await translateText(`${personContext} ${text}`.trim(), 'si');
+      if (sinhala) queries.push(sinhala);
+    } catch (err) {
+      /* the other queries still run */
+    }
+  }
 
   let chunks = await searchQueries(queries, { limit: topK, filter });
   let bestScore = chunks[0]?.score ?? 0;

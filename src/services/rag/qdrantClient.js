@@ -66,4 +66,16 @@ async function deletePointsByDocumentId(documentId) {
   return res.json();
 }
 
-module.exports = { ensureCollection, upsertPoints, search, deletePointsByDocumentId };
+/** Deletes specific points by id — used to drop only the OLD passages of a document after its new ones are safely stored. */
+async function deletePointsByIds(ids) {
+  if (!ids || ids.length === 0) return { status: 'ok' };
+  const res = await fetch(`${BASE_URL}/collections/${COLLECTION}/points/delete?wait=true`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ points: ids }),
+  });
+  if (!res.ok) throw new Error(`Qdrant delete failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+module.exports = { ensureCollection, upsertPoints, search, deletePointsByDocumentId, deletePointsByIds };
