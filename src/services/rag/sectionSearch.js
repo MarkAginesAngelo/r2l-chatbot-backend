@@ -34,4 +34,46 @@ async function searchQueries(queries, { limit, filter }) {
   return [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
-module.exports = { sectionFilter, searchQueries };
+/**
+ * The approved Q&A topics available for a case: every processed structured
+ * document filed under the section or the shared sections 7 and 8, as
+ * [{ n, documentId, chunkId, title, question, code, content }].
+ */
+async function listEntries(sectionId) {
+  if (!sectionId) return [];
+  const ids = [...new Set([Number(sectionId), ...ALWAYS_SEARCHED])];
+  const { rows } = await db.query(
+    `SELECT c.id AS chunk_id, c.document_id, c.content, c.entry_code, c.entry_title, c.entry_question, d.title AS doc_title, d.section
+       FROM document_chunks c
+       JOIN documents d ON d.id = c.document_id
+      WHERE c.stage = 'initial' AND d.status = 'processed' AND d.section IN (${ids.map((_, i) => `$${i + 1}`).join(', ')})
+      ORDER BY c.entry_code`,
+    ids
+  );
+  return rows.map((r, i) => ({
+    n: i + 1,
+    documentId: r.document_id,
+    chunkId: r.chunk_id,
+    title: r.entry_title || r.doc_title,
+    docTitle: r.doc_title,
+    question: r.entry_question || '',
+    code: r.entry_code,
+    content: r.content,
+    section: r.section,
+  }));
+}
+
+/** One stage ('initial' | 'detail') of a topic document, or null. */
+async function getEntryStage(documentId, stage) {
+  if (!documentId) return null;
+  const { rows } = await db.query(
+    `SELECT c.id AS chunk_id, c.content, d.title AS doc_title, d.section
+       FROM document_chunks c JOIN documents d ON d.id = c.document_id
+      WHERE c.document_id = $1 AND c.stage = $2 LIMIT 1`,
+    [documentId, stage]
+  );
+  const r = rows[0];
+  return r ? { chunkId: r.chunk_id, content: r.content, title: r.doc_title, section: r.section } : null;
+}
+
+module.exports = { sectionFilter, searchQueries, listEntries, getEntryStage };

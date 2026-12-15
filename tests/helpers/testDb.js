@@ -74,6 +74,7 @@ function createTestDb() {
   db.public.none(answerSources);
 
   db.public.none(fs.readFileSync(path.join(migrationsDir, '007_kb_sections.sql'), 'utf-8'));
+  db.public.none(fs.readFileSync(path.join(migrationsDir, '008_kb_entries.sql'), 'utf-8'));
 
   // Most tests exercise the conversation after the one-off 'tell me more' question; the intake tests switch it on.
   db.public.none(`INSERT INTO settings (key, value) VALUES ('ask_details_first', 'false') ON CONFLICT (key) DO UPDATE SET value = 'false'`);

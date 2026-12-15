@@ -30,7 +30,12 @@ async function upsertPoints(points) {
   return res.json();
 }
 
+// Follow-up ("detail") answers are only ever given on request, never as the
+// result of an ordinary search.
+const NO_DETAIL = { key: 'stage', match: { value: 'detail' } };
+
 async function search(vector, { limit = 5, filter = undefined } = {}) {
+  const combined = { ...(filter || {}), must_not: [...(filter?.must_not || []), NO_DETAIL] };
   const res = await fetch(`${BASE_URL}/collections/${COLLECTION}/points/search`, {
     method: 'POST',
     headers: headers(),
@@ -38,7 +43,7 @@ async function search(vector, { limit = 5, filter = undefined } = {}) {
       vector,
       limit,
       with_payload: true,
-      ...(filter ? { filter } : {}),
+      filter: combined,
     }),
   });
   if (!res.ok) throw new Error(`Qdrant search failed: ${res.status} ${await res.text()}`);

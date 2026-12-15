@@ -99,6 +99,17 @@ const M = {
     si: 'ඇත්තෙන්ම. ඔබට තවත් අවශ්‍ය කුමක්ද යන්න මට කියන්න.',
     ta: 'நிச்சயமாக. உங்களுக்கு வேறு என்ன உதவி தேவை என்று சொல்லுங்கள்.',
   },
+  // After the first (initial) answer of an approved topic.
+  moreInfoQuestion: {
+    en: 'Would you like more information? You can type what you need.',
+    si: 'ඔබට තව දුරටත් තොරතුරු අවශ්‍යද?',
+    ta: 'உங்களுக்கு மேலும் தகவல்கள் தேவையா?',
+  },
+  moreInfoDeclined: {
+    en: 'That is fine. If you have any other question or another problem, please tell me.',
+    si: 'හරි. ඔබට වෙනත් ප්‍රශ්නයක් හෝ වෙනත් ගැටලුවක් තිබේ නම් මට කියන්න.',
+    ta: 'சரி. உங்களுக்கு வேறு கேள்வி அல்லது வேறு பிரச்சினை இருந்தால் சொல்லுங்கள்.',
+  },
   yes: { en: 'Yes', si: 'ඔව්', ta: 'ஆம்' },
   no: { en: 'No', si: 'නැහැ', ta: 'இல்லை' },
 };

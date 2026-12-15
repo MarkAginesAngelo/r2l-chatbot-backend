@@ -267,7 +267,133 @@ async function classifySection({ message, history = [], sections, currentSection
   }
 }
 
+/**
+ * Picks which approved R2L topic answers the person's problem.
+ * `entries`: [{ n, title, question }]. Returns the chosen n, or null when no
+ * topic fits (or when they are only asking a follow-up about the topic that was
+ * already answered — `answeredTitle`).
+ */
+async function selectEntry({ text, history = [], entries, answeredTitle = null }) {
+  try {
+    const list = entries.map((e) => `${e.n} | ${e.title} | ${e.question}`).join('\n');
+    const said = history
+      .filter((h) => h.role === 'user')
+      .slice(-5)
+      .map((h) => `Person: ${String(h.content).slice(0, 500)}`)
+      .join('\n');
+    const completion = await client.chat.completions.create({
+      model: env.openai.chatModel,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You match a person\'s problem to ONE approved guidance topic of a Sri Lankan human-rights NGO helpline. ' +
+            'The person may write Sinhala, Tamil or English (also typed in English letters). Topics are listed as "number | title | a typical question". ' +
+            'Choose the topic whose subject is exactly the problem the person describes (read everything the person said, not only the last line). ' +
+            'Prefer the most specific topic; choose a general topic only when no specific one fits. ' +
+            (answeredTitle
+              ? `The topic "${answeredTitle}" has ALREADY been answered. If the latest message only asks a follow-up about that same topic, return null. `
+              : '') +
+            'If no topic fits, or the message is not a problem to solve (thanks, greeting, a question about R2L itself), return null. ' +
+            'Reply with JSON only: {"topic": <number or null>, "confidence": <0 to 1>}.\n\n' +
+            `Topics:\n${list}`,
+        },
+        { role: 'user', content: `What the person said:\n${said || '(nothing earlier)'}\n\nLatest message: ${text}` },
+      ],
+    });
+    const parsed = JSON.parse(completion.choices[0].message.content);
+    const n = Number(parsed.topic);
+    if (!Number.isInteger(n) || !entries.some((e) => e.n === n)) return null;
+    return (Number(parsed.confidence) || 0) >= 0.5 ? n : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+/** Phone numbers, e-mail addresses and links in a text, normalised for comparison. */
+function contactTokens(text) {
+  const found = String(text).match(/https?:\/\/[^\s)]+|[\w.+-]+@[\w-]+\.[\w.-]+|\d[\d ]{2,}\d|\b\d{3,4}\b/g) || [];
+  return [...new Set(found.map((s) => s.replace(/[\s.,;:)]+$/g, '').replace(/\s+/g, '').toLowerCase()))].filter((s) => s.length >= 3);
+}
+
+/** Contact details present in the guidance but missing from the answer. */
+function missingContacts(guidance, answer) {
+  const have = String(answer).replace(/\s+/g, '').toLowerCase();
+  return contactTokens(guidance).filter((tok) => !have.includes(tok));
+}
+
+/**
+ * Gives the person approved R2L guidance in their language, keeping every
+ * fact, number and link exactly, and choosing the parts that fit their situation.
+ */
+async function presentEntryOnce({ guidance, mode = 'initial', language, text, history = [], extra = null, today = null, mustInclude = [] }) {
+  const said = history
+    .filter((h) => h.role === 'user')
+    .slice(-4)
+    .map((h) => `- ${String(h.content).slice(0, 400)}`)
+    .join('\n');
+  const completion = await client.chat.completions.create({
+    model: env.openai.chatModel,
+    temperature: 0.2,
+    max_tokens: 1800,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are the assistant of Right to Life (R2L), a Sri Lankan human-rights NGO. Below is APPROVED R2L guidance. ' +
+          `Give it to the person in ${LANGUAGE_NAMES[language] || 'English'}, in a warm, calm, plain tone.\n` +
+          'RULES\n' +
+          '- Use ONLY what is in the guidance. Never invent or change facts, laws, organisations, phone numbers, e-mail addresses or links. ' +
+          'Copy every phone number, e-mail address and link EXACTLY and keep all of them.\n' +
+          (mode === 'initial'
+            ? '- The first answer must cover, FOR THIS PERSON\'S CASE: (1) the immediate steps, (2) EVERY organisation that can be complained to, each with its phone numbers, e-mail and link, ' +
+              '(3) how to make the complaint and what to include, and (4) the FULL list of evidence and documents to keep. Leave a part out only when it clearly does not apply to this case.\n'
+            : '') +
+          '- Keep the order and numbering of the steps. Do not summarise away steps, organisations or contact numbers. The answer must be COMPLETE: every important step, organisation, phone number and the list of evidence in the guidance must appear.\n' +
+          `- TIMING. Today's date is ${today || 'unknown'}. Work out from everything the person said WHEN it happened. ` +
+          'If it happened just now, today, yesterday or in the last few days: put the urgent steps first (safety, medical care, evidence that can still be saved, complaining at once) and leave out steps that only apply to a later stage. ' +
+          'If it happened a while ago (weeks, months or years): leave out steps that are only for right now (for example emergency medical care, or being in custody at this moment), say honestly that some evidence may no longer be available, ' +
+          'and clearly point out any time limit or deadline for legal action given in the guidance or in the ADDITIONAL INFORMATION (for example that a deadline may already have passed, and that they should get legal advice at once about what is still possible), together with the complaint routes that still work. ' +
+          'If the person did not say when it happened, answer in the normal way and do not guess a time.\n' +
+          '- If the guidance has parts for different situations (for example still in custody vs. released), give the part that fits what the person said; ' +
+          'if it is not clear which applies, give each part under a short label.\n' +
+          (mode === 'initial'
+            ? '- Start with ONE short, caring sentence acknowledging what the person described (do not state legal conclusions), then the guidance.\n'
+            : '- This is the FOLLOW-UP information the person asked for. Start directly with the content, no greeting.\n') +
+          '- Do NOT end with a question or an offer; the system adds that itself.\n' +
+          '- Plain text for a chat app: short paragraphs, numbered steps, no markdown symbols (no #, no **).\n\n' +
+          (mustInclude.length ? `YOUR PREVIOUS ANSWER LEFT OUT THESE CONTACT DETAILS. Include each one that applies to this case: ${mustInclude.join(', ')}\n\n` : '') +
+          `GUIDANCE:\n${guidance}` +
+          (extra && mode === 'initial' ? `\n\nADDITIONAL INFORMATION (use ONLY for time limits/deadlines or when the incident was in the past; otherwise do not include it):\n${extra}` : ''),
+      },
+      { role: 'user', content: `What the person has told us:\n${said || '(nothing yet)'}\n\nLatest message: ${text}` },
+    ],
+  });
+  return completion.choices[0].message.content.trim();
+}
+
+
+/** presentEntryOnce, plus one retry if the answer dropped many phone numbers or links. */
+async function presentEntry(args) {
+  const first = await presentEntryOnce(args);
+  const source = args.mode === 'initial' || !args.mode ? args.guidance : args.guidance;
+  const missing = missingContacts(source, first);
+  const total = contactTokens(source).length;
+  if (total === 0 || missing.length / total <= 0.35) return first;
+  try {
+    const second = await presentEntryOnce({ ...args, mustInclude: missing });
+    return missingContacts(source, second).length < missing.length ? second : first;
+  } catch (err) {
+    return first;
+  }
+}
+
 module.exports = {
+  missingContacts,
+  selectEntry,
+  presentEntry,
   classifySection,
   classifyCase,
   embedText,

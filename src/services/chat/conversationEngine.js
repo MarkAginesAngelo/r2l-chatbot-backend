@@ -4,9 +4,9 @@ const { retrieveRelevantChunks } = require('../rag/retrievalService');
 const { detectLanguage, translateToEnglish } = require('../ai/openaiClient');
 const { getSetting } = require('../../controllers/settingsController');
 const { notifyStaff } = require('../../config/socket');
-const { classifySection } = require('../ai/openaiClient');
+const { classifySection, selectEntry, presentEntry } = require('../ai/openaiClient');
 const { TOPIC_SECTIONS, getSection, isValidSection } = require('../rag/sections');
-const { sectionFilter, searchQueries } = require('../rag/sectionSearch');
+const { sectionFilter, searchQueries, listEntries, getEntryStage } = require('../rag/sectionSearch');
 const { buildReplyParts } = require('../triage/replyFormatter');
 const { buildEmergencyMessage } = require('../triage/messages');
 const { composeAnswer } = require('../ai/answerPolicy');
@@ -48,7 +48,7 @@ const CONTACT_STEPS = {
 // ---------------------------------------------------------------------------
 // small data helpers
 // ---------------------------------------------------------------------------
-const CONVERSATION_FIELDS = ['stage', 'language', 'category', 'scenario', 'section', 'turns_since_check', 'status', 'handoff_status', 'consent_status', 'client_id'];
+const CONVERSATION_FIELDS = ['stage', 'language', 'category', 'scenario', 'section', 'kb_entry', 'turns_since_check', 'status', 'handoff_status', 'consent_status', 'client_id'];
 
 async function setConversation(conversation, patch) {
   const keys = Object.keys(patch).filter((k) => CONVERSATION_FIELDS.includes(k));
@@ -216,6 +216,26 @@ async function handleFlowStage(conversation, text, channel, language) {
     return result(conversation, { reply: parts.join('\n\n'), stage: 'in_chat', language, needsHuman: true });
   }
 
+  if (stage === 'awaiting_detail') {
+    const answer = parseYesNo(text);
+    if (!answer) return null; // a real question instead — answer it normally
+    if (answer === 'no') {
+      await setConversation(conversation, { stage: 'in_chat' });
+      return result(conversation, { reply: t('moreInfoDeclined', language), stage: 'in_chat', language });
+    }
+    const detail = await getEntryStage(conversation.kb_entry, 'detail');
+    if (!detail) {
+      await setConversation(conversation, { stage: 'in_chat' });
+      return result(conversation, { reply: t('moreHelpYes', language), stage: 'in_chat', language });
+    }
+    const recent = await getRecentMessages(conversation.id, 12);
+    const reply = await presentEntry({ guidance: detail.content, mode: 'detail', language, text, history: recent.slice(0, -1) });
+    await setConversation(conversation, { stage: 'in_chat', turns_since_check: 0 });
+    const out = result(conversation, { reply, stage: 'in_chat', language });
+    out.meta = entryMeta({ chunkId: detail.chunkId, documentId: conversation.kb_entry, title: detail.title, content: detail.content, section: detail.section }, 'detail', conversation);
+    return out;
+  }
+
   if (stage === 'awaiting_more') {
     const answer = parseYesNo(text);
     if (!answer) return null;
@@ -301,7 +321,7 @@ async function retrieveContext(conversation, text, language, priorTurns) {
   });
   if (found?.section && found.confidence >= SECTION_MIN_CONFIDENCE && isValidSection(found.section) && found.section !== 8 && found.section !== conversation.section) {
     const sec = getSection(found.section);
-    await setConversation(conversation, { section: sec.id, category: sec.legacyCategory, scenario: null });
+    await setConversation(conversation, { section: sec.id, category: sec.legacyCategory, scenario: null, kb_entry: null });
   }
 
   const filter = await sectionFilter(conversation.section);
@@ -329,16 +349,99 @@ async function retrieveContext(conversation, text, language, priorTurns) {
   return { chunks, bestScore, threshold };
 }
 
+function entryMeta(entry, stage, conversation) {
+  return {
+    basis: 'knowledge_base',
+    mode: 'approved_topic',
+    entryStage: stage,
+    entryCode: entry.code || null,
+    section: conversation.section || null,
+    emergency: false,
+    handoff: false,
+    sources: [
+      {
+        documentId: entry.documentId || null,
+        chunkId: entry.chunkId || null,
+        title: entry.title || null,
+        score: 1,
+        curated: false,
+        section: entry.section || null,
+        excerpt: String(entry.content || '').slice(0, 400),
+      },
+    ],
+  };
+}
+
+/**
+ * If the person's problem matches one of R2L's approved Q&A topics (in their
+ * section or the shared sections 7/8), answer with that topic's INITIAL answer
+ * and offer the follow-up. Returns null when no topic fits, so the ordinary
+ * answer path runs.
+ */
+async function tryEntryAnswer(conversation, text, language, priorTurns) {
+  if (!conversation.section || conversation.section === 6) return null;
+  const entries = await listEntries(conversation.section);
+  if (entries.length === 0) return null;
+
+  const answered = entries.find((e) => e.documentId === conversation.kb_entry);
+  const n = await selectEntry({
+    text,
+    history: priorTurns,
+    entries: entries.map((e) => ({ n: e.n, title: e.title, question: e.question })),
+    answeredTitle: answered?.title || null,
+  });
+  const entry = entries.find((e) => e.n === n);
+  if (!entry) return null;
+
+  const detail = await getEntryStage(entry.documentId, 'detail');
+  const reply = await presentEntry({
+    guidance: entry.content,
+    mode: 'initial',
+    language,
+    text,
+    history: priorTurns,
+    extra: detail?.content || null,
+    today: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(new Date()),
+  });
+  const parts = [reply];
+  let stage = 'in_chat';
+  let options; // no buttons: the person simply types what they need
+  if (detail) {
+    parts.push(t('moreInfoQuestion', language));
+    stage = 'awaiting_detail';
+  }
+  await setConversation(conversation, { stage, kb_entry: entry.documentId, turns_since_check: 0 });
+  const full = parts.join('\n\n');
+  await storeMessage(conversation.id, 'ai', full, language, [entry.chunkId], entryMeta(entry, 'initial', conversation));
+  return { ...result(conversation, { reply: full, stage, language, options }), stored: true };
+}
+
 async function conversationTurn(conversation, text, channel, language) {
   const recent = await getRecentMessages(conversation.id, 12);
   const priorTurns = recent.slice(0, -1); // the current message is already stored
-  const { chunks, bestScore, threshold } = await retrieveContext(conversation, text, language, priorTurns);
+  const retrieved = await retrieveContext(conversation, text, language, priorTurns);
+  const { bestScore, threshold } = retrieved;
+  let { chunks } = retrieved;
+
+  const viaTopic = await tryEntryAnswer(conversation, text, language, priorTurns);
+  if (viaTopic) return viaTopic;
+
+  // A follow-up about the topic already answered: that topic's full text
+  // (initial + follow-up) is the best context for it.
+  if (conversation.kb_entry) {
+    const known = [];
+    for (const stage of ['initial', 'detail']) {
+      const c = await getEntryStage(conversation.kb_entry, stage);
+      if (c) known.push({ score: 1, documentId: conversation.kb_entry, chunkId: c.chunkId, title: c.title, content: c.content });
+    }
+    chunks = [...known, ...chunks.filter((c) => !known.some((k) => k.chunkId === c.chunkId))].slice(0, Math.max(retrieved.chunks.length, 4));
+  }
 
   const answer = await composeAnswer({
     text,
     language,
     chunks,
-    bestScore,
+    bestScore: Math.max(bestScore, chunks[0]?.score ?? 0),
     threshold,
     history: priorTurns,
     kbOnlyHandoff: undefined,
@@ -474,7 +577,7 @@ async function processUserMessage({ conversation, text, channel }) {
   } else if ((stage === 'greeting' || stage === 'awaiting_problem') && (await getSetting('ask_details_first')) !== false) {
     out = await handleIntake(conversation, text, channel, language, stage === 'greeting');
     if (!out) await setConversation(conversation, { stage: 'in_chat' });
-  } else if (['awaiting_handoff', 'awaiting_consent', 'awaiting_more', ...Object.keys(CONTACT_STEPS)].includes(stage)) {
+  } else if (['awaiting_handoff', 'awaiting_consent', 'awaiting_more', 'awaiting_detail', ...Object.keys(CONTACT_STEPS)].includes(stage)) {
     out = await handleFlowStage(conversation, text, channel, language);
     if (!out) await setConversation(conversation, { stage: 'in_chat' }); // ordinary message after all
   } else if (stage === 'awaiting_details' || stage === 'greeting' || stage === 'awaiting_problem') {
@@ -484,10 +587,11 @@ async function processUserMessage({ conversation, text, channel }) {
   if (!out) {
     out = await conversationTurn(conversation, text, channel, language);
   } else {
-    await storeMessage(conversation.id, 'ai', out.reply, language, [], { basis: 'system_message', sources: [] });
+    await storeMessage(conversation.id, 'ai', out.reply, language, out.meta?.sources?.map((s) => s.chunkId).filter(Boolean) || [], out.meta || { basis: 'system_message', sources: [] });
   }
 
   delete out.stored;
+  delete out.meta;
   notifyStaff('conversation:message', { conversationId: conversation.id, senderType: 'ai', content: out.reply });
   await logMessageSent(conversation, channel, language);
   return out;
