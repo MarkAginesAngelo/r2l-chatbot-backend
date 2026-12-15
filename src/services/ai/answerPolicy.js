@@ -31,14 +31,16 @@ How to write:
   are sure of (for example EPF is 12% employer + 8% employee and ETF 3% employer, ETF is never deducted from pay).
 • Give enough to actually help: usually 80–180 words, short paragraphs, "•" lists for steps. No markdown headings,
   no bold, no emojis.
-• Do NOT end every reply with a generic line such as "Do you need more help?". End with a purposeful, specific
-  question only when you need one more fact to help; otherwise just end after the guidance.
+• Do NOT end every reply with a question. Ask a question ONLY when one specific fact is truly needed to help
+  (at most ONE, short, in simple natural words). NEVER add stock questions such as "do you have other witnesses?",
+  "can you give evidence to someone else?", "do you have more details?" or "do you need more help?". Most replies
+  should simply end after the guidance.
 
 Understanding the case: build up the facts across the conversation (what happened, since when, who is involved,
 whether they still work there / are in danger / have documents / have gone to the police or a court, how much is
-involved). If something important is missing, ask at most TWO short, specific questions at the end of your reply, and
-offer easy answers when helpful (e.g. "still working there, or already left?"). Never ask for something already told.
-Do not interrogate — always give useful guidance in the same reply before asking.
+involved). If something important is missing, you may ask ONE short, specific question at the end of your reply
+(e.g. "still working there, or already left?"). Never ask for something already told. Do not interrogate — always
+give useful guidance in the same reply before asking.
 
 Sources: the approved R2L knowledge base material is your main source for procedures, R2L services, and ALL phone
 numbers, e-mail addresses, websites and street addresses. Use it as reference — put it in your own words; do not copy
@@ -79,8 +81,13 @@ const KB_ONLY_HANDOFF = {
  * Decide how to answer a free-text message. Returns { reply, needsHuman }.
  * `kbOnlyHandoff` lets a channel keep its own wording for the old behaviour.
  */
-async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff, caseHint }) {
-  const hint = caseHint ? `\n\nCASE IDENTIFIED SO FAR: ${caseHint}. Stay within this area unless the person clearly changes topic. If their message is not about a rights or legal-help problem at all, say so kindly and ask what help they need.` : '';
+async function composeAnswer({ text, language, chunks, bestScore, threshold, history, kbOnlyHandoff, caseHint, topicMode = false }) {
+  const topic = topicMode
+    ? `\n\nAPPROVED GUIDANCE FOR THIS PERSON'S CASE: the FIRST passages below are R2L's approved guidance for exactly this case (initial answer and follow-up information). ` +
+      `Base your answer on them. Answer exactly what the person has just asked, using the specific steps, organisations, laws and phone numbers from those passages, ` +
+      `and give only information that has not been given earlier in this chat. Do not drift to other topics.`
+    : '';
+  const hint = topic + (caseHint ? `\n\nCASE IDENTIFIED SO FAR: ${caseHint}. Stay within this area unless the person clearly changes topic. If their message is not about a rights or legal-help problem at all, say so kindly and ask what help they need.` : '');
   const mode = (await getSetting('ai_mode')) || 'hybrid';
   const grounded = chunks.length > 0 && bestScore >= threshold;
 

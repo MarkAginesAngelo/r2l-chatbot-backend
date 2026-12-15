@@ -379,8 +379,9 @@ function entryMeta(entry, stage, conversation) {
  * answer path runs.
  */
 async function tryEntryAnswer(conversation, text, language, priorTurns) {
-  if (!conversation.section || conversation.section === 6) return null;
+  if (conversation.section === 6) return null;
   const entries = await listEntries(conversation.section);
+  conversation._topicInfo = { available: entries.length, matched: null };
   if (entries.length === 0) return null;
 
   const answered = entries.find((e) => e.documentId === conversation.kb_entry);
@@ -392,6 +393,12 @@ async function tryEntryAnswer(conversation, text, language, priorTurns) {
   });
   const entry = entries.find((e) => e.n === n);
   if (!entry) return null;
+  conversation._topicInfo.matched = entry.code;
+  // the topic decides the section when the classifier had not
+  if (!conversation.section && entry.section) {
+    const sec = getSection(entry.section);
+    if (sec) await setConversation(conversation, { section: sec.id, category: sec.legacyCategory });
+  }
 
   const detail = await getEntryStage(entry.documentId, 'detail');
   const reply = await presentEntry({
@@ -428,13 +435,17 @@ async function conversationTurn(conversation, text, channel, language) {
 
   // A follow-up about the topic already answered: that topic's full text
   // (initial + follow-up) is the best context for it.
-  if (conversation.kb_entry) {
+  const topicMode = Boolean(conversation.kb_entry);
+  if (topicMode) {
     const known = [];
     for (const stage of ['initial', 'detail']) {
       const c = await getEntryStage(conversation.kb_entry, stage);
       if (c) known.push({ score: 1, documentId: conversation.kb_entry, chunkId: c.chunkId, title: c.title, content: c.content });
     }
-    chunks = [...known, ...chunks.filter((c) => !known.some((k) => k.chunkId === c.chunkId))].slice(0, Math.max(retrieved.chunks.length, 4));
+    // the topic's own text first, then at most two other passages (e.g. R2L contact details)
+    chunks = [...known, ...chunks.filter((c) => c.documentId !== conversation.kb_entry).slice(0, 2)];
+  } else {
+    chunks = chunks.slice(0, 3); // a few focused passages, not five whole documents
   }
 
   const answer = await composeAnswer({
@@ -446,6 +457,7 @@ async function conversationTurn(conversation, text, channel, language) {
     history: priorTurns,
     kbOnlyHandoff: undefined,
     caseHint: conversation.section ? getSection(conversation.section)?.en : null,
+    topicMode,
   });
 
   const parts = [answer.reply];
@@ -513,6 +525,7 @@ async function conversationTurn(conversation, text, channel, language) {
     bestScore: Number(bestScore.toFixed(3)),
     threshold,
     section: conversation.section || null,
+    topics: conversation._topicInfo || null,
     emergency: !!answer.emergency,
     handoff: !!answer.needsHuman,
     sources: used.map((c) => ({

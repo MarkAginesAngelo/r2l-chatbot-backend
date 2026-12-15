@@ -188,3 +188,58 @@ describe('conversation: initial answer, then the follow-up on request', () => {
     expect(offered).toEqual(['පොලිස් පහරදීම හා වධහිංසාව']);
   });
 });
+
+describe('topic matching without an identified section, and topic-grounded follow-ups', () => {
+  const send = (id) => (text) => handleIncomingMessage({ channel: 'whatsapp', externalId: id, text });
+  let police;
+  beforeEach(async () => {
+    mockDb.__reset(); jest.clearAllMocks();
+    await mockDb.query(`UPDATE settings SET value = 'false' WHERE key = 'ask_details_first'`);
+    openaiClient.detectLanguage.mockResolvedValue('si');
+    retrieveRelevantChunks.mockResolvedValue([]);
+    police = uuidv4();
+    const e = parseQaDocument(DOC);
+    await mockDb.query(`INSERT INTO documents (id, title, file_path, file_type, language, status, section) VALUES ($1,'01A','/x','docx','si','processed',1)`, [police]);
+    await mockDb.query(`INSERT INTO document_chunks (id, document_id, chunk_index, content, stage, entry_code, entry_title, entry_question) VALUES ($1,$2,0,$3,'initial','01A',$4,$5)`, [uuidv4(), police, e.initial, e.title, e.question]);
+    await mockDb.query(`INSERT INTO document_chunks (id, document_id, chunk_index, content, stage, entry_code, entry_title, entry_question) VALUES ($1,$2,1,$3,'detail','01A',$4,$5)`, [uuidv4(), police, e.detail, e.title, e.question]);
+  });
+
+  it('still finds the topic when the classifier could not name a section, and files the case under it', async () => {
+    openaiClient.classifySection.mockResolvedValue(null);
+    openaiClient.selectEntry.mockResolvedValue(1);
+    const r = await send('94777770000')('Mata policeyn gahuwa');
+    expect(r.reply).toMatch(/^\[initial\]/);
+    const c = (await mockDb.query('SELECT section FROM conversations ORDER BY created_at DESC LIMIT 1')).rows[0];
+    expect(c.section).toBe(1);
+  });
+
+  it('answers follow-ups from the topic text, with at most two other passages, and says so to the AI', async () => {
+    openaiClient.classifySection.mockResolvedValue({ section: 1, confidence: 0.9 });
+    openaiClient.selectEntry.mockResolvedValueOnce(1).mockResolvedValue(null);
+    const s = send('94777770001');
+    await s('Mata policeyn gahuwa');
+    retrieveRelevantChunks.mockResolvedValue(Array.from({ length: 5 }, (_, i) => ({ score: 0.9, documentId: uuidv4(), chunkId: uuidv4(), title: `other ${i}`, content: `other passage ${i}` })));
+    openaiClient.generateOpenAnswer.mockResolvedValue('Specific answer.');
+    await s('පැමිණිලි කරන්න පුළුවන් කොහෙද?');
+    const call = openaiClient.generateOpenAnswer.mock.calls[0][0];
+    expect(call.systemPrompt).toMatch(/APPROVED GUIDANCE FOR THIS PERSON'S CASE/);
+    expect(call.contextChunks).toHaveLength(4); // initial + follow-up + 2 others, not 5 whole documents
+    expect(call.contextChunks[0].content).toMatch(/HRCSL/);
+  });
+
+  it('never ends answers with stock questions (the prompt forbids them)', () => {
+    const { HYBRID_PROMPT } = require('../src/services/ai/answerPolicy');
+    expect(HYBRID_PROMPT).toMatch(/NEVER add stock questions/);
+    expect(HYBRID_PROMPT).not.toMatch(/at most TWO short/);
+  });
+
+  it('records which topics were available and matched, so staff can see why', async () => {
+    openaiClient.classifySection.mockResolvedValue({ section: 1, confidence: 0.9 });
+    openaiClient.selectEntry.mockResolvedValue(null);
+    openaiClient.generateOpenAnswer.mockResolvedValue('General.');
+    await send('94777770002')('something else');
+    const { rows } = await mockDb.query(`SELECT answer_meta FROM messages WHERE sender_type = 'ai' ORDER BY created_at DESC LIMIT 1`);
+    const meta = typeof rows[0].answer_meta === 'string' ? JSON.parse(rows[0].answer_meta) : rows[0].answer_meta;
+    expect(meta.topics).toEqual({ available: 1, matched: null });
+  });
+});

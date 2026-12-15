@@ -40,15 +40,15 @@ async function searchQueries(queries, { limit, filter }) {
  * [{ n, documentId, chunkId, title, question, code, content }].
  */
 async function listEntries(sectionId) {
-  if (!sectionId) return [];
-  const ids = [...new Set([Number(sectionId), ...ALWAYS_SEARCHED])];
+  // Case not identified yet: every topic is a candidate, so a missing section never blocks the match.
+  const ids = sectionId ? [...new Set([Number(sectionId), ...ALWAYS_SEARCHED])] : null;
   const { rows } = await db.query(
     `SELECT c.id AS chunk_id, c.document_id, c.content, c.entry_code, c.entry_title, c.entry_question, d.title AS doc_title, d.section
        FROM document_chunks c
        JOIN documents d ON d.id = c.document_id
-      WHERE c.stage = 'initial' AND d.status = 'processed' AND d.section IN (${ids.map((_, i) => `$${i + 1}`).join(', ')})
+      WHERE c.stage = 'initial' AND d.status = 'processed'${ids ? ` AND d.section IN (${ids.map((_, i) => `$${i + 1}`).join(', ')})` : ''}
       ORDER BY c.entry_code`,
-    ids
+    ids || []
   );
   return rows.map((r, i) => ({
     n: i + 1,
