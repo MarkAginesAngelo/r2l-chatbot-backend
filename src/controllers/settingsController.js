@@ -22,6 +22,10 @@ const DEFAULTS = {
   ask_details_first: true,
   channel_messenger_enabled: true,
   channel_whatsapp_enabled: true,
+  // How documents are stored and answers are built:
+  // 'classic' — documents are cut into passages; the AI answers from the best passages (the original method).
+  // 'topics'  — R2L question-and-answer documents are stored whole (initial answer + follow-up) and matched as topics.
+  kb_mode: 'classic',
   // Picture shown on the dashboard's logo/icon (a small image as a data URL), or null.
   dashboard_avatar: null,
 };
@@ -63,6 +67,9 @@ async function updateSetting(req, res) {
   const { key } = req.params;
   const { value } = req.body;
   if (value === undefined) throw new AppError('value is required', 400);
+  if (key === 'kb_mode' && !['classic', 'topics'].includes(value)) {
+    throw new AppError('kb_mode must be "classic" or "topics"', 400);
+  }
   if (key === 'dashboard_avatar' && value !== null) {
     if (typeof value !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) {
       throw new AppError('The picture must be a PNG, JPEG or WebP image', 400);
@@ -76,6 +83,12 @@ async function updateSetting(req, res) {
     [key, JSON.stringify(value)]
   );
   res.json({ key, value });
+
+  // Switching the method re-stores the documents to match it (safely, in the background).
+  if (key === 'kb_mode') {
+    const { syncDocumentsToMode } = require('../services/rag/upgradeDocuments');
+    syncDocumentsToMode().catch((err) => require('../config/logger').error(`[kb_mode] sync failed: ${err.message}`));
+  }
 }
 
 module.exports = { isChannelEnabled, getSetting, listSettings, updateSetting, getBranding, DEFAULTS };

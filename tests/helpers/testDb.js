@@ -79,6 +79,9 @@ function createTestDb() {
   // Most tests exercise the conversation after the one-off 'tell me more' question; the intake tests switch it on.
   db.public.none(`INSERT INTO settings (key, value) VALUES ('ask_details_first', 'false') ON CONFLICT (key) DO UPDATE SET value = 'false'`);
 
+  // The test suite covers the topic features by default; the production default is 'classic'.
+  db.public.none(`INSERT INTO settings (key, value) VALUES ('kb_mode', '"topics"') ON CONFLICT (key) DO UPDATE SET value = '"topics"'`);
+
   const { Pool } = db.adapters.createPg();
   return new Pool();
 }

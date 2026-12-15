@@ -7,6 +7,7 @@ const { chunkText } = require('./chunker');
 const { parseQaDocument } = require('./qaParser');
 const { embedBatch } = require('../ai/openaiClient');
 const qdrant = require('./qdrantClient');
+const { getSetting } = require('../../controllers/settingsController');
 
 async function extractText(filePath, fileType) {
   if (fileType === 'pdf') {
@@ -45,7 +46,7 @@ async function ingestDocument(documentId) {
     // They are stored as whole answers (never cut in the middle of a list of
     // steps), each embedded together with its topic and question so that a
     // person's problem matches the right topic.
-    const entry = parseQaDocument(rawText);
+    const entry = (await getSetting('kb_mode')) === 'topics' ? parseQaDocument(rawText) : null;
     const pieces = entry
       ? [
           { stage: 'initial', content: entry.initial },

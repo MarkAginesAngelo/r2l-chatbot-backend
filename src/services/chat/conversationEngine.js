@@ -440,12 +440,13 @@ async function conversationTurn(conversation, text, channel, language) {
   const { bestScore, threshold } = retrieved;
   let { chunks } = retrieved;
 
-  const viaTopic = await tryEntryAnswer(conversation, text, language, priorTurns);
+  const topicsMode = (await getSetting('kb_mode')) === 'topics';
+  const viaTopic = topicsMode ? await tryEntryAnswer(conversation, text, language, priorTurns) : null;
   if (viaTopic) return viaTopic;
 
   // A follow-up about the topic already answered: that topic's full text
   // (initial + follow-up) is the best context for it.
-  const topicMode = Boolean(conversation.kb_entry);
+  const topicMode = topicsMode && Boolean(conversation.kb_entry);
   if (topicMode) {
     const known = [];
     for (const stage of ['initial', 'detail']) {
@@ -454,7 +455,7 @@ async function conversationTurn(conversation, text, channel, language) {
     }
     // the topic's own text first, then at most two other passages (e.g. R2L contact details)
     chunks = [...known, ...chunks.filter((c) => c.documentId !== conversation.kb_entry).slice(0, 2)];
-  } else {
+  } else if (topicsMode) {
     chunks = chunks.slice(0, 3); // a few focused passages, not five whole documents
   }
 
